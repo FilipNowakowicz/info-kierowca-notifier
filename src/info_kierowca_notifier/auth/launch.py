@@ -21,6 +21,7 @@ from info_kierowca_notifier.paths import (
     AUTO_REFRESH_LOG_FILE,
     AUTO_REFRESH_RESTART_REQUEST,
     RELOGIN_BACKOFF_FILE,
+    SERVICE_MODE,
     ensure_state_dir,
 )
 
@@ -162,7 +163,10 @@ def trigger_auto_refresh(logger, config, force=False, notify_phone=True):
         if not AUTO_REFRESH_SCRIPT.exists():
             return TRIGGER_LAUNCH_FAILED
         python = sys.executable
-        if shutil.which("systemd-run"):
+        # The Docker image contains systemd-run but no user service manager,
+        # so `systemd-run --user` would fail there. The container's init and
+        # entrypoint already keep a detached helper alive and clean it up.
+        if shutil.which("systemd-run") and not SERVICE_MODE:
             cmd = [
                 "systemd-run", "--user", "--collect",
                 "--unit=info-kierowca-auto-refresh",

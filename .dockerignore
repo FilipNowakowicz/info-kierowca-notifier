@@ -1,0 +1,10 @@
+**
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!src/
+!src/info_kierowca_notifier/
+!src/info_kierowca_notifier/**/*.py
+!src/info_kierowca_notifier/data/*.json
+!docker/
+!docker/entrypoint.sh

@@ -83,6 +83,66 @@ class GuardPrimitiveTests(unittest.TestCase):
             self.assertFalse(guard.content_type_is_json(value), value)
 
 
+class ExtraAllowedHostTests(unittest.TestCase):
+    """INFO_KIEROWCA_ALLOWED_HOSTS: empty by default, exact names only."""
+
+    VPN_HOST = "notifier.example-tailnet.ts.net"
+
+    def test_default_accepts_only_loopback(self):
+        self.assertEqual(guard.parse_extra_hosts(None), frozenset())
+        self.assertEqual(guard.parse_extra_hosts(""), frozenset())
+        with patch.object(guard, "EXTRA_HOSTS", frozenset()):
+            self.assertTrue(guard.host_allowed(GOOD_HOST, app.PORT))
+            self.assertFalse(guard.host_allowed(self.VPN_HOST, app.PORT))
+            self.assertFalse(guard.origin_allowed(f"https://{self.VPN_HOST}", app.PORT))
+
+    def test_entries_are_normalised_and_comma_separated(self):
+        self.assertEqual(
+            guard.parse_extra_hosts(" Notifier.Example.ts.net , 100.64.0.7:8787,"),
+            frozenset({"notifier.example.ts.net", "100.64.0.7:8787"}),
+        )
+
+    def test_wildcards_and_urls_are_refused(self):
+        for value in ("*", "*.ts.net", ".ts.net", "https://notifier.ts.net",
+                      "notifier.ts.net/", "user@notifier.ts.net", "a b", "-bad.example"):
+            with self.assertRaises(ValueError, msg=value):
+                guard.parse_extra_hosts(value)
+
+    def test_configured_host_is_matched_exactly(self):
+        with patch.object(guard, "EXTRA_HOSTS", frozenset({self.VPN_HOST})):
+            self.assertTrue(guard.host_allowed(self.VPN_HOST, app.PORT))
+            self.assertTrue(guard.host_allowed(GOOD_HOST, app.PORT))
+            for host in (f"{self.VPN_HOST}:8443", f"evil.{self.VPN_HOST}",
+                         f"{self.VPN_HOST}.evil.example", "evil.example:8787"):
+                self.assertFalse(guard.host_allowed(host, app.PORT), host)
+            self.assertTrue(guard.origin_allowed(f"https://{self.VPN_HOST}", app.PORT))
+            self.assertTrue(guard.origin_allowed(f"http://{self.VPN_HOST}", app.PORT))
+            for origin in (f"https://{self.VPN_HOST}:8443", "https://evil.example", "null"):
+                self.assertFalse(guard.origin_allowed(origin, app.PORT), origin)
+
+    def test_configured_host_reaches_the_app_and_keeps_the_other_checks(self):
+        with patch.object(guard, "EXTRA_HOSTS", frozenset({self.VPN_HOST})):
+            handler = post_handler(host=self.VPN_HOST, origin=f"https://{self.VPN_HOST}")
+            self.assertTrue(handler.guard_post())
+
+            handler = post_handler(host=self.VPN_HOST, origin="https://evil.example")
+            self.assertFalse(handler.guard_post())
+            self.assertEqual(handler.sent[0][0], 403)
+
+            handler = post_handler(host=self.VPN_HOST, origin=f"https://{self.VPN_HOST}",
+                                   content_type="text/plain")
+            self.assertFalse(handler.guard_post())
+            self.assertEqual(handler.sent[0][0], 415)
+
+            handler = make_handler(app.AppHandler, "/status.json", {"Host": "evil.example"})
+            handler.do_GET()
+            self.assertEqual(handler.sent[0][0], 403)
+
+    def test_native_app_still_binds_loopback(self):
+        self.assertFalse(app.SERVICE_MODE)
+        self.assertEqual(app.BIND_HOST, "127.0.0.1")
+
+
 class AppPostGuardTests(unittest.TestCase):
     def assert_rejected(self, handler, code):
         self.assertEqual(len(handler.sent), 1)

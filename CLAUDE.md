@@ -151,6 +151,10 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   needs a preflight this server never answers — which is also why every `fetch(..., {method:
   'POST'})` in `web/templates.py`, including the body-less ones, sends that header. Imports nothing
   from the project, so neither `app.py` nor `web/server.py` has to depend on the other for it.
+  `INFO_KIEROWCA_ALLOWED_HOSTS` (empty by default; set by the Docker deployment in
+  `docs/DOCKER.md`) adds exact extra `Host` names and their own http/https origins, nothing else.
+  Where the server listens is separate: `app.BIND_HOST` is `0.0.0.0` only in the container's
+  `SERVICE_MODE`, which `compose.yaml` publishes on the host's loopback.
 - `tools/pull_session_cookies.py` — pulls session cookies from a running Chrome via remote-debugging
   port; writes them into `session.json`. Manual: you launch Chrome and log in first.
 - `src/info_kierowca_notifier/auth/session.py` — launches Chrome (via `find_chrome()`: `CHROME_CANDIDATES` PATH names

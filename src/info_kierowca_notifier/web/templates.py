@@ -32,6 +32,10 @@ TOOLBAR_HTML = """
   #ikw-toolbar-hint { position: fixed; top: 1.1rem; right: 1.25rem; width: 0.35rem; height: 0.35rem;
     border-radius: 999px; background: rgba(255,255,255,0.3); transition: opacity 0.2s ease; z-index: 9; }
   .ikw-toolbar.show ~ #ikw-toolbar-hint { opacity: 0; }
+  @media (hover: none) {
+    .ikw-toolbar { opacity: 1; transform: none; pointer-events: auto; }
+    #ikw-toolbar-hint { display: none; }
+  }
 
   /* Makes web.server's headline markup clickable: dims the
      headline text and overlays one large centered pause/play icon on
@@ -271,6 +275,7 @@ LOGIN_PAGE = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>info-kierowca notifier — connect your account</title>
 <style>
   * { box-sizing: border-box; }
@@ -422,6 +427,7 @@ WIZARD_PAGE = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>info-kierowca notifier — setup</title>
 <script>
   // Runs before <body> paints (no defer/async, and this sits ahead of the
@@ -901,6 +907,7 @@ WIZARD_PAGE = """<!doctype html>
       <input type="hidden" id="poll_interval_seconds" value="420">
       <div class="hint" style="margin-top:-0.35rem;">info-kierowca.pl allows about 10 searches per hour. Faster than every 6 minutes uses them up early in the hour; the app then waits for the limit to reset instead of going over it.</div>
 
+      <div id="booking-controls">
       <div class="divider"></div>
 
       <div class="toggle-row">
@@ -926,6 +933,7 @@ WIZARD_PAGE = """<!doctype html>
           <div class="tt-sub">Requires the toggle above. After verifying the preliminary summary, creates the reservation and leaves the browser open for any required confirmation/payment. This action cannot be undone by simply closing the browser. Your existing booking is not cancelled — you may need to cancel it yourself on info-kierowca.pl.</div>
         </div>
         <div class="switch" id="auto_confirm_reschedule" role="switch" aria-checked="false" tabindex="0"></div>
+      </div>
       </div>
     </fieldset>
 

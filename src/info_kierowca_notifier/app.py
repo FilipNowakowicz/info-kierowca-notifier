@@ -14,6 +14,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import socket
 import socketserver
 import sys
@@ -35,11 +36,16 @@ from info_kierowca_notifier.auth import launch as auth_launch
 from info_kierowca_notifier.booking import launch as booking_launch
 from info_kierowca_notifier.booking import reservation as open_logged_in_browser
 from info_kierowca_notifier import tls_transport
-from info_kierowca_notifier.paths import CATEGORIES_FILE, WORD_CENTERS_FILE
+from info_kierowca_notifier.paths import CATEGORIES_FILE, SERVICE_MODE, WORD_CENTERS_FILE
 from info_kierowca_notifier.web.templates import LOGIN_PAGE, TOOLBAR_HTML, WIZARD_PAGE
 
 HOST = dashboard_server.HOST
 PORT = dashboard_server.PORT
+# Network binding is separate from the Host/Origin checks in web.guard. In the
+# Docker image the listener must accept Docker's port forwarding, so it binds
+# inside the container's own network namespace; compose.yaml publishes it on
+# the host's loopback only, and every request still has to pass the guard.
+BIND_HOST = "0.0.0.0" if SERVICE_MODE else HOST
 # Fallback only, used before a config.json with its own poll_interval_seconds
 # exists (see notifier.configured_poll_interval()); Settings sets the real one.
 INTERVAL = notifier.DEFAULT_POLL_INTERVAL_SECONDS
@@ -529,6 +535,9 @@ def render_wizard(existing_config=None, pkk_profiles=None):
         if existing_config else "null"
     )
     page = page.replace("__EXISTING_CONFIG_JSON__", existing_json)
+    if SERVICE_MODE:
+        # booking_launch ignores these settings in the container; don't offer them.
+        page = page.replace("</head>", "<style>#booking-controls{display:none}</style></head>")
     return page.encode("utf-8")
 
 
@@ -1021,7 +1030,8 @@ def main():
         return
 
     if already_running():
-        webbrowser.open(f"http://{HOST}:{PORT}/")
+        if not SERVICE_MODE:
+            webbrowser.open(f"http://{HOST}:{PORT}/")
         return
 
     logger = notifier.setup_logger()
@@ -1040,7 +1050,7 @@ def main():
     poll_thread.start()
 
     try:
-        httpd = ThreadingServer((HOST, PORT), AppHandler)
+        httpd = ThreadingServer((BIND_HOST, PORT), AppHandler)
     except OSError as e:
         # already_running() only returns True for a listener that answers our
         # own /status.json. Anything else on the port (a crashed instance
@@ -1055,7 +1065,15 @@ def main():
         )
         print(f"Can't start: port {PORT} is already in use ({e}).", file=sys.stderr)
         sys.exit(1)
-    webbrowser.open(f"http://{HOST}:{PORT}/")
+    if SERVICE_MODE:
+        # The container stops with SIGTERM. Leave serve_forever() through the
+        # same path as Ctrl+C so the poll thread is told to stop.
+        def terminate(_signum, _frame):
+            raise KeyboardInterrupt
+
+        signal.signal(signal.SIGTERM, terminate)
+    else:
+        webbrowser.open(f"http://{HOST}:{PORT}/")
 
     try:
         httpd.serve_forever()
