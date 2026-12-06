@@ -828,6 +828,13 @@ class LaunchGateTests(unittest.TestCase):
         # child inherits the locale code page and crashes on Polish text (#111).
         self.assertIn("--utf8-output", self._trigger()["cmd"])
 
+    def test_an_unwritable_log_still_launches_the_browser(self):
+        with mock.patch.object(booking_launch, "open", side_effect=PermissionError("denied"),
+                               create=True):
+            result = self._trigger()
+        self.assertEqual(result["outcome"], booking_launch.TRIGGER_LAUNCHED)
+        self.assertIn("--target-slot", result["cmd"])
+
     def test_the_reschedule_log_is_owner_only(self):
         result = self._trigger()
         if os.name == "posix":

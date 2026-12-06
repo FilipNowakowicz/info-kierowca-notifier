@@ -243,6 +243,45 @@ def save_status(status):
     save_json(STATUS_FILE, status)
 
 
+def save_refreshed_session(session):
+    """Write back cookies the portal just refreshed, unless session.json has
+    changed since `session` was read from it. Returns whether it wrote.
+
+    A poll holds its session for the length of its requests. A relogin that
+    finishes meanwhile (Profil Zaufany's proactive relogin is designed to run
+    alongside polling), or Reset account deleting the file, used to be undone
+    by this write: the old cookies overwrote the fresh ones, or a reset
+    account's session came back. The check and the write are not one atomic
+    step, but the gap is now microseconds rather than a whole search.
+
+    A file that exists but can't be read or parsed holds no usable session,
+    so it is replaced: dropping the refreshed cookies there could leave the
+    next poll with only a session the portal has already rotated away.
+    """
+    try:
+        current = load_json(SESSION_FILE)
+    except FileNotFoundError:
+        return False  # Reset account removed it; don't bring it back
+    except (OSError, ValueError):
+        current = None
+    if isinstance(current, dict) and current.get("captured_at") != session.get("captured_at"):
+        return False
+    save_json(SESSION_FILE, session)
+    return True
+
+
+def publish_schedule(logger, status):
+    """save_status() for loop()'s countdown bookkeeping, which runs outside
+    the run_check() guard: a failed write (Windows refusing the rename while
+    the dashboard reads the file, a full disk) is logged and retried on
+    the next write instead of ending the poll thread. The schedule itself
+    lives in memory; only the dashboard's copy goes stale meanwhile."""
+    try:
+        save_status(status)
+    except OSError:
+        logger.exception("outcome=status_write_failed stage=schedule")
+
+
 def is_paused():
     return PAUSE_FILE.exists()
 
@@ -813,7 +852,7 @@ def run_check(logger, dash_status):
         status, refresh_limit, refresh_remaining, refresh_reset, refresh_retry_after,
     )
     if status == 204:
-        save_json(SESSION_FILE, session)
+        save_refreshed_session(session)
         logger.info("outcome=refresh_ok status=%s", status)
     elif status is None:
         # do_request returns None for URLError — i.e. we never reached the
@@ -1055,7 +1094,7 @@ def run_check(logger, dash_status):
         )
         return
 
-    save_json(SESSION_FILE, session)
+    save_refreshed_session(session)
 
     hits.sort(key=lambda h: h[2])
     hit_dicts = [
@@ -1089,8 +1128,16 @@ def run_check(logger, dash_status):
                 sent = _send_slot_alert(logger, config, fastest)
                 dash_status["last_alert_signature"] = signature if sent else None
             if signature != dash_status.get("last_push_signature"):
-                dash_status["last_push_signature"] = signature
-                booking_launch.trigger_open_browser(logger, config, target_hit=fastest)
+                launch = booking_launch.trigger_open_browser(logger, config, target_hit=fastest)
+                # Like the alert above, a launch that failed outright stays
+                # pending so the next poll tries again. Every other outcome
+                # (opened, one already open, disabled, no browser) settles
+                # this slot. On failure the marker is cleared rather than
+                # left on an older slot, so that slot reopens if it returns,
+                # matching the alert marker above.
+                dash_status["last_push_signature"] = (
+                    signature if launch != booking_launch.TRIGGER_LAUNCH_FAILED else None
+                )
         else:
             dash_status["last_push_signature"] = None
             dash_status["last_alert_signature"] = None
@@ -1108,11 +1155,16 @@ def configured_poll_interval(default=DEFAULT_POLL_INTERVAL_SECONDS):
     Settings save (the app module's /setup) takes effect on the very next wait
     instead of needing the poll thread restarted. `default` is only used
     when config.json doesn't exist yet or predates this setting."""
+    # Called from loop() outside its run_check() guard, so it must not raise:
+    # a hand-edited config (malformed JSON, "60" as a string) used to end the
+    # poll thread while the dashboard kept showing a countdown.
     try:
         config = load_json(CONFIG_FILE)
-    except FileNotFoundError:
+        seconds = config.get("poll_interval_seconds", default)
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+            seconds = default
+    except (OSError, ValueError, AttributeError):
         return default
-    seconds = config.get("poll_interval_seconds", default)
     return min(MAX_POLL_INTERVAL_SECONDS, max(MIN_POLL_INTERVAL_SECONDS, seconds))
 
 
@@ -1257,7 +1309,7 @@ def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
                 remaining = max(0.0, rate_limit_until - time.time())
                 if remaining <= 0:
                     dash_status["next_check_at"] = None
-                    save_status(dash_status)
+                    publish_schedule(logger, dash_status)
                     # run_check() clears the expired banner and, if still
                     # paused, records that Resume needs the check-now/wait UI.
                     break
@@ -1265,7 +1317,7 @@ def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
                 dash_status["next_check_at"] = datetime.fromtimestamp(
                     rate_limit_until
                 ).isoformat()
-                save_status(dash_status)
+                publish_schedule(logger, dash_status)
 
                 wake_event.clear()
                 # Re-read durable state after clear() so a Pause/Resume edge
@@ -1279,7 +1331,7 @@ def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
                 if dash_status.pop("force_check_now", False):
                     logger.info("outcome=poll_due detail=expired_rate_limit_user_check_now")
                     dash_status["next_check_at"] = None
-                    save_status(dash_status)
+                    publish_schedule(logger, dash_status)
                     break
 
                 # Settings may change the ordinary polling interval while a
@@ -1307,7 +1359,7 @@ def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
                     )
 
                 dash_status["next_check_at"] = None
-                save_status(dash_status)
+                publish_schedule(logger, dash_status)
 
                 wake_event.clear()
                 if not is_paused():
@@ -1343,13 +1395,13 @@ def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
             if dash_status.pop("force_check_now", False):
                 logger.info("outcome=poll_due detail=expired_rate_limit_user_check_now")
                 dash_status["next_check_at"] = None
-                save_status(dash_status)
+                publish_schedule(logger, dash_status)
                 break
 
             remaining = max(0.0, deadline_mono - time.monotonic())
             if remaining <= 0:
                 dash_status["next_check_at"] = None
-                save_status(dash_status)
+                publish_schedule(logger, dash_status)
                 break
 
             # Derive the public wall-clock timestamp afresh from the one true
@@ -1358,7 +1410,7 @@ def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
             dash_status["next_check_at"] = datetime.fromtimestamp(
                 time.time() + remaining
             ).isoformat()
-            save_status(dash_status)
+            publish_schedule(logger, dash_status)
 
             wake_event.clear()
             if is_paused():
@@ -1379,7 +1431,7 @@ def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
             if dash_status.pop("force_check_now", False):
                 logger.info("outcome=poll_due detail=expired_rate_limit_user_check_now")
                 dash_status["next_check_at"] = None
-                save_status(dash_status)
+                publish_schedule(logger, dash_status)
                 break
 
             # A Settings save resets the local countdown only when the polling

@@ -7,6 +7,7 @@ gives UI callers an honest, structured delivery result.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from email.header import Header
 import ssl
 import urllib.error
 import urllib.request
@@ -52,6 +53,20 @@ def _tls_error(error: BaseException) -> bool:
     return False
 
 
+def header_value(text):
+    """Return `text` in a form an HTTP header can carry.
+
+    http.client encodes header values as Latin-1, so a title with an em dash
+    or a Polish letter raised UnicodeEncodeError before anything was sent,
+    and the failure was reported as a network error: the post-reservation
+    "complete the payment" pushes never arrived. ntfy decodes RFC 2047
+    encoded words; ASCII is sent unchanged.
+    """
+    if text.isascii():
+        return text
+    return Header(text, "utf-8").encode(linesep=" ")
+
+
 def push_ntfy(topic, title, message, priority="default", tags=None, *, timeout=DEFAULT_TIMEOUT):
     """Send one notification and return its verified delivery outcome.
 
@@ -62,9 +77,9 @@ def push_ntfy(topic, title, message, priority="default", tags=None, *, timeout=D
     if not topic:
         return NotificationOutcome(NOT_CONFIGURED, "No notification topic is configured.")
 
-    headers = {"Title": title, "Priority": priority}
+    headers = {"Title": header_value(title), "Priority": priority}
     if tags:
-        headers["Tags"] = ",".join(tags)
+        headers["Tags"] = header_value(",".join(tags))
     request = urllib.request.Request(
         f"{NTFY_URL}/{topic}", data=message.encode("utf-8"), headers=headers, method="POST"
     )
