@@ -43,6 +43,7 @@ from info_kierowca_notifier.auth import credentials as credential_store
 from info_kierowca_notifier.auth.diagnostics import log as log_diagnostic
 from info_kierowca_notifier.console import configure_output
 from info_kierowca_notifier.auth import sms as sms_provider
+from info_kierowca_notifier import fileio
 from info_kierowca_notifier import ntfy_transport
 from info_kierowca_notifier.auth import relogin_control
 
@@ -464,7 +465,7 @@ def notify_desktop(summary, body, urgency="normal"):
 
 def push_ntfy(title, message, priority="default", tags=None):
     try:
-        config = json.loads(CONFIG_FILE.read_text())
+        config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
     except Exception:
         return ntfy_transport.NotificationOutcome(
             ntfy_transport.NOT_CONFIGURED, "No notification topic is configured."
@@ -509,18 +510,26 @@ def _maybe_notify_relogin_paused(backoff, login_method):
 
 
 def acquire_lock(owner):
-    if LOCK_FILE.exists():
-        pid = relogin_control.lock_pid(LOCK_FILE)
-        if pid is not None:
-            if relogin_control.process_alive(pid):
-                return False  # a refresh is already in progress
-            # stale lock — the owning process is gone
+    """Take the relogin lock for `owner`; False if a live helper holds it.
+
+    The whole check-clear-publish runs under fileio.exclusive(), which the
+    launcher's stale-lock cleanup takes too. Without it, two helpers could
+    both judge the same dead lock stale, and the second one's unlink could
+    remove the lock the first had just published; or a helper losing the
+    race could delete the restart request addressed to the winner.
+    """
     ensure_state_dir()
-    # Remove leftovers before publishing this owner. Once its lock is visible,
-    # the dashboard may legitimately write a request for this token.
-    RESTART_REQUEST_FILE.unlink(missing_ok=True)
-    relogin_control.write_lock(LOCK_FILE, owner)
-    return True
+    with fileio.exclusive(LOCK_FILE):
+        if LOCK_FILE.exists():
+            pid = relogin_control.lock_pid(LOCK_FILE)
+            if pid is not None and relogin_control.process_alive(pid):
+                return False  # a refresh is already in progress
+            LOCK_FILE.unlink(missing_ok=True)  # stale or malformed
+        # Remove leftovers before publishing this owner. Once its lock is
+        # visible, the dashboard may legitimately write a request for this
+        # token. (Requests are token-scoped, so a leftover is harmless anyway.)
+        RESTART_REQUEST_FILE.unlink(missing_ok=True)
+        return relogin_control.create_lock(LOCK_FILE, owner)
 
 
 def release_lock(owner):
@@ -679,7 +688,7 @@ def main():
     backoff = RetryBackoff(RELOGIN_BACKOFF_FILE)
     try:
         try:
-            config = json.loads(CONFIG_FILE.read_text())
+            config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
         except Exception:
             config = {}
         login_method = config.get("login_method", "mobywatel")

@@ -21,6 +21,7 @@ import urllib.request
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
+from info_kierowca_notifier import fileio
 from info_kierowca_notifier.paths import CONFIG_DIR, SESSION_FILE
 
 COOKIE_NAMES = {"__Secure-PUDOJT", "__Secure-PUDOJTMD", "__Host-Http-PUDO-DeviceId"}
@@ -555,8 +556,7 @@ def write_session_file(cookies):
     """
     CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     CONFIG_DIR.chmod(0o700)
-    tmp = SESSION_FILE.with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump({"cookies": cookies, "captured_at": time.time()}, f, indent=2)
-    tmp.replace(SESSION_FILE)
+    with fileio.exclusive(SESSION_FILE):  # see notifier.save_refreshed_session()
+        fileio.write_private_text(
+            SESSION_FILE, json.dumps({"cookies": cookies, "captured_at": time.time()}, indent=2)
+        )

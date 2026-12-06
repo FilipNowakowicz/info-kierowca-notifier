@@ -16,6 +16,8 @@ import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
 
+from info_kierowca_notifier import fileio
+
 
 LOCK_VERSION = 1
 RESTART_REQUEST_VERSION = 1
@@ -47,14 +49,13 @@ def _atomic_write(path, payload):
     )
     temporary = path.with_name(os.path.basename(temporary_name))
     try:
+        # fdopen() owns the descriptor from here on, including on failure, so
+        # the cleanup below must never close it again: by then the number may
+        # already belong to another thread's file.
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             json.dump(payload, stream)
-        os.replace(temporary, path)
+        fileio.replace(temporary, path)
     except BaseException:
-        try:
-            os.close(descriptor)
-        except OSError:
-            pass
         temporary.unlink(missing_ok=True)
         raise
 
@@ -65,6 +66,48 @@ def new_owner(pid=None):
 
 def write_lock(path, owner):
     _atomic_write(path, {"version": LOCK_VERSION, "pid": owner.pid, "token": owner.token})
+
+
+def create_lock(path, owner):
+    """Publish *owner*'s lock only if no lock exists; return whether it did.
+
+    write_lock() replaces whatever is there, so two helpers launched close
+    together (an automatic relogin and a manual "Get new session now"; in a
+    frozen build each child spends seconds unpacking before it gets here)
+    could both find no lock and both take it, then drive the same Chrome
+    profile and, for Profil Zaufany, submit the password twice. The complete
+    lock is written to a private temporary file and hard-linked into place:
+    the link fails if the lock exists, and readers never see a half-written
+    lock (the launcher deletes a malformed one as stale).
+    """
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.parent.chmod(0o700)
+    descriptor, temporary_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+    )
+    temporary = path.with_name(os.path.basename(temporary_name))
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump({"version": LOCK_VERSION, "pid": owner.pid, "token": owner.token}, stream)
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            return False
+        except OSError:
+            # A filesystem without hard links: an exclusive create is still
+            # atomic, at the cost of a moment where the lock is empty. The
+            # launcher only judges a lock stale under the same
+            # fileio.exclusive() guard the caller holds, so it never sees that
+            # moment.
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                return False
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump({"version": LOCK_VERSION, "pid": owner.pid, "token": owner.token}, stream)
+        return True
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def read_lock(path):

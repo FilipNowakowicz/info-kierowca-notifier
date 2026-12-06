@@ -5,9 +5,10 @@ share between a detached relogin helper and the notifier that launches it, and
 is intentionally generic so another authentication flow can reuse it later.
 """
 import json
-import os
 import time
 from pathlib import Path
+
+from info_kierowca_notifier import fileio
 
 # Repeatedly retrying a wrong Profil Zaufany password or an expired/rejected
 # SMS code unattended risks tripping the identity provider's own temporary
@@ -78,15 +79,7 @@ class RetryBackoff:
         # (STATE_DIR in every real caller) that predates this fix.
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path.parent.chmod(0o700)
-        temporary = self.path.with_suffix(self.path.suffix + ".tmp")
-        try:
-            with temporary.open("w", encoding="utf-8") as f:
-                json.dump(state, f, sort_keys=True)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(temporary, self.path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        fileio.write_private_text(self.path, json.dumps(state, sort_keys=True))
 
     def state(self):
         """Return a copy of the valid state, if an automatic retry is delayed."""
@@ -128,11 +121,10 @@ class RetryBackoff:
         self.clear()
 
     def clear(self):
-        """Best-effort: a delete that fails (on Windows, while another process
-        has the file open) must not turn a just-completed login into a
-        recorded failure, or make the poll thread's paused-relogin check
-        raise."""
+        """Best-effort: a file another process briefly holds open on Windows
+        must not turn a just-completed login into a recorded failure, or make
+        the poll thread's paused-relogin check raise."""
         try:
-            self.path.unlink(missing_ok=True)
+            fileio.unlink(self.path)
         except OSError:
             pass
