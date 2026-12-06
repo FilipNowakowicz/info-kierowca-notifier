@@ -35,9 +35,21 @@ The dashboard's own `/settings` iframe is unaffected: it is genuinely
 same-origin, so it sends our `Host` and our `Origin`, and its `fetch` calls
 send the JSON content type.
 
+**Extra allowed hosts.** A remote deployment (docs/DOCKER.md) reaches the
+dashboard through a VPN or private proxy, so the browser sends that name as
+`Host`. `INFO_KIEROWCA_ALLOWED_HOSTS` lists such names, comma-separated, each
+exactly as the browser sends it (`name` or `name:port`). It is empty by
+default, which leaves only the loopback names above. Entries are matched
+exactly: there are no wildcards or suffix matches. An allowed host's own
+`http://` and `https://` origins are accepted for POSTs; the other checks are
+unchanged. This only decides which addresses are accepted. Where the server
+listens is a separate choice made by its caller.
+
 This module imports nothing from the project, so both `web.server` and `app`
 can depend on it without either depending on the other.
 """
+import os
+import re
 
 # `[::1]` is included for completeness even though both servers currently bind
 # 127.0.0.1 only: a future IPv6 bind would otherwise be rejected by its own
@@ -53,15 +65,45 @@ FORBIDDEN_HOST_MESSAGE = (
 FORBIDDEN_ORIGIN_MESSAGE = "Cross-origin requests are not accepted."
 UNSUPPORTED_MEDIA_TYPE_MESSAGE = "Requests must use Content-Type: application/json."
 
+ALLOWED_HOSTS_ENV = "INFO_KIEROWCA_ALLOWED_HOSTS"
+# A DNS name or IPv4 address, optionally with a port. No scheme, path,
+# userinfo or wildcard.
+_EXTRA_HOST_RE = re.compile(
+    r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?"
+)
+
+
+def parse_extra_hosts(value):
+    """Parse the comma-separated setting. Raises ValueError on an entry that
+    is not a plain `name` or `name:port`, so a typo fails at startup instead
+    of silently allowing the wrong thing."""
+    hosts = set()
+    for entry in (value or "").split(","):
+        entry = entry.strip().lower()
+        if not entry:
+            continue
+        if not _EXTRA_HOST_RE.fullmatch(entry):
+            raise ValueError(
+                f"{ALLOWED_HOSTS_ENV}: {entry!r} is not a host name or host:port"
+            )
+        hosts.add(entry)
+    return frozenset(hosts)
+
+
+EXTRA_HOSTS = parse_extra_hosts(os.environ.get(ALLOWED_HOSTS_ENV))
+
 
 def allowed_hosts(port):
     """Every `Host` header value that legitimately addresses this server."""
-    return {f"{name}:{port}" for name in LOOPBACK_HOST_NAMES}
+    return {f"{name}:{port}" for name in LOOPBACK_HOST_NAMES} | EXTRA_HOSTS
 
 
 def allowed_origins(port):
     """Every `Origin` header value our own pages can send."""
-    return {f"http://{name}:{port}" for name in LOOPBACK_HOST_NAMES}
+    return (
+        {f"http://{name}:{port}" for name in LOOPBACK_HOST_NAMES}
+        | {f"{scheme}://{host}" for host in EXTRA_HOSTS for scheme in ("http", "https")}
+    )
 
 
 def host_allowed(host_header, port):

@@ -1,0 +1,65 @@
+#!/bin/bash
+# Runs the notifier, a virtual screen for the login browser, and a private
+# browser-based viewer of that screen. See docs/DOCKER.md.
+set -euo pipefail
+umask 077
+
+config_dir=$HOME/.config/info-kierowca-notifier
+
+# One notifier per configuration volume. The descriptor stays open for the
+# life of this script, so the lock is released when the container stops.
+exec 9>"$config_dir/.instance.lock"
+if ! flock -n 9; then
+    echo "Another notifier already uses this configuration volume." >&2
+    exit 1
+fi
+
+# The viewer shows a browser that may be logged in, so it gets a password
+# even though it is only published on the host's loopback interface.
+vnc_password_file=$config_dir/vnc-password
+if [[ ! -s $vnc_password_file ]]; then
+    head -c 6 /dev/urandom | base64 | tr '+/' '-_' >"$vnc_password_file"
+fi
+
+work=$(mktemp -d)
+app_pid=
+cleanup() {
+    trap '' TERM INT
+    if [[ -n $app_pid ]]; then
+        kill -TERM "$app_pid" 2>/dev/null || true
+        wait "$app_pid" 2>/dev/null || true
+    fi
+    # Also stops the login helper and Chromium, which the app starts detached.
+    # Everything here runs as one user in the container's own PID namespace.
+    kill -TERM -1 2>/dev/null || true
+    for ((i = 0; i < 80; i++)); do
+        kill -0 -1 2>/dev/null || break
+        sleep 0.1
+    done
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 0' TERM INT
+
+export DISPLAY=:99 XAUTHORITY=$work/Xauthority
+xauth -q -f "$XAUTHORITY" add "$DISPLAY" . "$(mcookie)"
+Xvfb "$DISPLAY" -screen 0 1024x900x24 -nolisten tcp -auth "$XAUTHORITY" &
+display_pid=$!
+for ((i = 0; i < 50; i++)); do
+    xdpyinfo >/dev/null 2>&1 && break
+    sleep 0.1
+done
+xdpyinfo >/dev/null
+
+openbox --startup /bin/true &
+wm_pid=$!
+x11vnc -display "$DISPLAY" -localhost -rfbport 5900 -passwdfile "$vnc_password_file" \
+    -forever -shared -quiet &
+vnc_pid=$!
+websockify --web /usr/share/novnc 0.0.0.0:6080 127.0.0.1:5900 &
+viewer_pid=$!
+python -m info_kierowca_notifier &
+app_pid=$!
+
+# If any part stops, stop the container and let the restart policy recover.
+wait -n "$display_pid" "$wm_pid" "$vnc_pid" "$viewer_pid" "$app_pid"

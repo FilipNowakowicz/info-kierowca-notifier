@@ -120,6 +120,9 @@ subscribe to it exactly to get a push the moment a slot appears in your chosen w
 Want to run this from source, use it on Linux with systemd, or see exactly how the auto-login
 works? See [docs/ADVANCED.md](docs/ADVANCED.md).
 
+To keep it running on an always-on Linux server or VPS, see
+[docs/DOCKER.md](docs/DOCKER.md).
+
 ## Contributing
 
 Issues and PRs welcome.

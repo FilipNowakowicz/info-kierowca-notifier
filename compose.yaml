@@ -1,0 +1,37 @@
+# Docker Compose deployment. See docs/DOCKER.md before exposing it anywhere.
+services:
+  notifier:
+    build: .
+    image: info-kierowca-notifier:local
+    # Chromium recognises its own profile lock by hostname after recreation.
+    hostname: notifier
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      # Docker's default seccomp profile plus what Chromium's sandbox needs.
+      - seccomp:./docker/seccomp.json
+    shm_size: 256m
+    environment:
+      # Extra Host names the dashboard accepts, e.g. a VPN name. Empty: loopback only.
+      INFO_KIEROWCA_ALLOWED_HOSTS: ${INFO_KIEROWCA_ALLOWED_HOSTS:-}
+    ports:
+      # Host loopback only. Reach these through SSH or a private VPN proxy.
+      - "127.0.0.1:8787:8787"  # dashboard
+      - "127.0.0.1:6080:6080"  # login screen viewer
+    volumes:
+      - config:/home/notifier/.config/info-kierowca-notifier
+      - state:/home/notifier/.local/state/info-kierowca-notifier
+    healthcheck:
+      # Reads local status only; it never contacts info-kierowca.pl.
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8787/status.json', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  config:
+  state:

@@ -12,6 +12,7 @@ from info_kierowca_notifier.browser import chrome
 from info_kierowca_notifier.paths import (
     RESCHEDULE_CONFIRM_COOLDOWN_FILE,
     RESCHEDULE_LOG_FILE,
+    SERVICE_MODE,
 )
 
 TRIGGER_DISABLED = "disabled"
@@ -136,7 +137,7 @@ def trigger_open_browser(logger, config, auto_click=True, target_hit=None):
     is fragile rather than useful; if one's already open that's already the
     outcome a caller wants.
     """
-    if not config.get("auto_open_browser", True):
+    if (SERVICE_MODE and auto_click) or not config.get("auto_open_browser", True):
         return TRIGGER_DISABLED
     if not chrome.chrome_available():
         logger.info("outcome=open_browser_no_browser detail=no_chromium_found")

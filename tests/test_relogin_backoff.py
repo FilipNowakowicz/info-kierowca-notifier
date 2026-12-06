@@ -146,6 +146,27 @@ class TriggerAutoRefreshBackoffTests(unittest.TestCase):
             RetryBackoff(self.state_path).state()["last_failure_reason"], "launch_failed"
         )
 
+    def launch_command(self, *, service_mode):
+        with patch("info_kierowca_notifier.auth.launch.chrome.chrome_available", return_value=True), patch.object(
+            auth_launch, "AUTO_REFRESH_SCRIPT", Path(__file__)
+        ), patch(
+            "info_kierowca_notifier.auth.launch.shutil.which", return_value="/usr/bin/systemd-run"
+        ), patch.object(auth_launch, "SERVICE_MODE", service_mode), patch(
+            "info_kierowca_notifier.auth.launch.subprocess.Popen", return_value=Mock()
+        ) as popen:
+            outcome = auth_launch.trigger_auto_refresh(self.logger, {}, force=True)
+        self.assertEqual(outcome, auth_launch.TRIGGER_MANUAL_RETRY_LAUNCHED)
+        return popen.call_args.args[0]
+
+    def test_systemd_hosts_hand_the_helper_to_systemd_run(self):
+        self.assertEqual(self.launch_command(service_mode=False)[:2], ["systemd-run", "--user"])
+
+    def test_container_launches_the_helper_directly(self):
+        # The image has systemd-run but no user manager to run it.
+        cmd = self.launch_command(service_mode=True)
+        self.assertNotIn("systemd-run", cmd)
+        self.assertEqual(cmd[1], str(Path(__file__)))
+
     def test_automatic_launch_passes_internal_automatic_marker(self):
         process = Mock()
         with patch("info_kierowca_notifier.auth.launch.chrome.chrome_available", return_value=True), patch.object(

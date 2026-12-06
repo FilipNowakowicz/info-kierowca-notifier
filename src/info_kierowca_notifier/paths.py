@@ -12,9 +12,14 @@ them would silently split state in two rather than fail loudly.
 This module deliberately imports nothing from the rest of the project, so it
 can sit at the bottom of the import graph and be safely imported everywhere.
 """
+import os
 from pathlib import Path
 
 __version__ = "2.5.1"
+
+# Set by the Docker image (see docs/DOCKER.md): no desktop browser to open, and
+# no automatic reservation browser launches.
+SERVICE_MODE = os.environ.get("INFO_KIEROWCA_SERVICE") == "1"
 
 CONFIG_DIR = Path.home() / ".config" / "info-kierowca-notifier"
 CONFIG_FILE = CONFIG_DIR / "config.json"
