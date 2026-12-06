@@ -142,7 +142,7 @@ _resolution_lock = threading.RLock()
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Return the original response instead of following redirects."""
+    """Keep the trust probe on the requested origin."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -341,22 +341,29 @@ def diagnostics() -> TrustDiagnostics:
     )
 
 
-def prepare_opener(request, *, timeout: float, follow_redirects: bool = True):
-    """Resolve trust and build an opener before sending the application request."""
-    redirect_handler = _CookieSafeRedirectHandler() if follow_redirects else _NoRedirectHandler()
+def urlopen(request, *, timeout: float):
+    """Open an HTTPS request with the common verified context.
+
+    HTTP localhost CDP calls can use this too; ``urllib`` ignores the TLS
+    context for non-HTTPS URLs.
+
+    Every request goes through an opener whose redirect handling is
+    _CookieSafeRedirectHandler instead of urllib's default — see that
+    class's docstring for why: a redirect must never carry this
+    application's session cookie (or any Authorization header) to a
+    different origin.
+    """
     origin = _origin(_request_url(request))
     if origin is None:
-        return urllib.request.build_opener(redirect_handler)
+        opener = urllib.request.build_opener(_CookieSafeRedirectHandler())
+        return opener.open(request, timeout=timeout)
     context, _backend = _resolved_context(origin, timeout)
-    # Native trust selection can use a bodyless HEAD before the application request.
-    return urllib.request.build_opener(
-        urllib.request.HTTPSHandler(context=context), redirect_handler
+    # This is the only send of the caller's request. Native/certifi selection
+    # has already been resolved with a bodyless, credential-free HEAD probe.
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=context), _CookieSafeRedirectHandler()
     )
-
-
-def urlopen(request, *, timeout: float):
-    """Open a request with the common verified context and cookie-safe redirect policy."""
-    return prepare_opener(request, timeout=timeout).open(request, timeout=timeout)
+    return opener.open(request, timeout=timeout)
 
 
 def reset_for_tests() -> None:

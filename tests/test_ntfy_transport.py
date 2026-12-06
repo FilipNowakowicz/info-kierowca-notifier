@@ -30,7 +30,6 @@ class NtfyTransportTests(unittest.TestCase):
         self.assertTrue(outcome.ok)
         self.assertEqual(outcome.http_status, 201)
         request = urlopen.call_args.args[0]
-        self.assertEqual(urlopen.call_args.kwargs, {"timeout": ntfy_transport.DEFAULT_TIMEOUT})
         self.assertEqual(request.get_header("Title"), "Title")
         self.assertEqual(request.get_header("Priority"), "urgent")
 

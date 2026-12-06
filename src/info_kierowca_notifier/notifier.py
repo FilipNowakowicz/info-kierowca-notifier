@@ -8,7 +8,6 @@ Never books or reserves anything. Reads these endpoints only:
 """
 import argparse
 import functools
-import hashlib
 import json
 import logging
 import logging.handlers
@@ -39,7 +38,6 @@ from info_kierowca_notifier.paths import (  # noqa: F401  (re-exported: other mo
 
 MAX_HISTORY = 200
 NTFY_TIMEOUT = 15
-MAX_SLOT_ALERT_ATTEMPTS = 3
 
 # The search endpoint rejects anything but exactly 5 organizationIds
 # ("Exactly 5 exam centers must be provided when searching for the fastest
@@ -259,39 +257,22 @@ def fastest_of(hits):
 
 
 def push_signature(hit):
-    """Stable slot identity across changes to the number of places and JSON round trips."""
+    """Identity of a hit dict for push/trigger de-duplication.
+
+    Deliberately excludes "places": comparing the full hit dict meant a
+    spot count changing on an otherwise-identical slot (e.g. 3 -> 2, someone
+    else grabbing one) looked like a brand-new hit, re-firing the urgent
+    phone push and another trigger_open_browser() --target-slot call for a
+    slot already being worked on — only the port-9555-busy check in
+    booking.launch stopped a literal duplicate Chrome window on top of that.
+
+    Returns a list, not a tuple: dash_status["last_push_signature"] is
+    persisted to status.json and reloaded on the next process start (see
+    load_status()) — json round-trips a tuple back as a list, and a tuple
+    never compares equal to a list, so a tuple here would make the very
+    first comparison after any restart spuriously "different" and re-fire.
+    """
     return [hit["word"], hit["exam_type"], hit["datetime"]]
-
-
-def _slot_alert_key(signature):
-    word, exam_type, slot_time = signature
-    return f"{slot_time} {json.dumps([word, exam_type])}"
-
-
-def _update_slot_alert_history(dash_status, config, hits, today):
-    """Keep only relevant alerts for the current notification destination."""
-    delivery_id = config.get("notification_delivery_id")
-    destination = json.dumps([delivery_id, config.get("ntfy_topic")]).encode("utf-8")
-    scope = hashlib.sha256(destination).hexdigest()
-    alerts = dash_status.get("slot_alerts", {})
-    if scope != dash_status.get("slot_alert_scope"):
-        alerts = {}
-        legacy = dash_status.get("last_push_signature")
-        if ("slot_alerts" not in dash_status and not delivery_id
-                and isinstance(legacy, list) and len(legacy) == 3):
-            # Keep the old suppression until the slot stops being eligible.
-            alerts[_slot_alert_key(legacy)] = {"attempts": 0, "outcome": "legacy"}
-        dash_status["slot_alert_scope"] = scope
-
-    eligible = {
-        _slot_alert_key(push_signature(hit)) for hit in hits
-        if is_urgent(datetime.fromisoformat(hit["datetime"]), config)
-    }
-    cutoff = today.isoformat()
-    dash_status["slot_alerts"] = {
-        key: alert for key, alert in alerts.items()
-        if key[:10] >= cutoff and (alert["outcome"] not in ("sent", "legacy") or key in eligible)
-    }
 
 
 def short_word(name):
@@ -470,62 +451,45 @@ def notify(summary, body, urgency="normal"):
         pass
 
 
-def push_ntfy(logger, topic, title, message, priority="default", tags=None, *, track_delivery=False):
+def push_ntfy(logger, topic, title, message, priority="default", tags=None):
     """Send an ntfy push and return a safe, structured delivery outcome."""
     outcome = ntfy_transport.push_ntfy(
-        topic, title, message, priority=priority, tags=tags, timeout=NTFY_TIMEOUT,
-        track_delivery=track_delivery,
+        topic, title, message, priority=priority, tags=tags, timeout=NTFY_TIMEOUT
     )
     if outcome.ok:
         logger.info("outcome=push_sent status=%s", outcome.http_status)
-    elif track_delivery and outcome.delivery_unknown:
-        logger.info("outcome=push_delivery_unknown status=%s", outcome.http_status)
     else:
         logger.info("outcome=push_failed reason=%s status=%s", outcome.kind, outcome.http_status)
     return outcome
 
 
-def _send_slot_alert(logger, dash_status, config, hit, signature):
+def _last_alert_signature(dash_status):
+    """Signature of the last slot whose phone alert ntfy accepted.
+
+    Kept apart from "last_push_signature", which only gates
+    trigger_open_browser(): a push that fails (HTTP 503, network error) must
+    stay pending so the next poll retries it, while the browser must still
+    open once. A status.json written before this key existed falls back to
+    "last_push_signature", so an upgrade does not repeat an alert for the
+    slot it already announced. The fallback is stored on first read: once
+    "last_push_signature" moves on, a failed alert must not inherit it.
+    """
+    return dash_status.setdefault("last_alert_signature", dash_status.get("last_push_signature"))
+
+
+def _send_slot_alert(logger, config, hit):
+    """Push the urgent slot alert. True only if ntfy accepted it."""
     if not config.get("phone_alerts", True) or not config.get("ntfy_topic"):
-        return
-    if time.time() < dash_status.get("ntfy_retry_at", 0):
-        return
-
-    alerts = dash_status["slot_alerts"]
-    key = _slot_alert_key(signature)
-    previous = alerts.get(key, {"attempts": 0, "outcome": "retry"})
-    if previous["outcome"] != "retry" or previous["attempts"] >= MAX_SLOT_ALERT_ATTEMPTS:
-        return
-
+        return False
     body = "{} · {} · {}".format(
         datetime.fromisoformat(hit["datetime"]).strftime("%a %d %b, %H:%M"),
         short_word(hit["word"]),
         _spots_label(hit["places"]),
     )
-    attempts = previous["attempts"] + 1
-    # If the process stops after the POST, a restart cannot know if it landed.
-    dash_status["slot_alerts"] = {**alerts, key: {"attempts": attempts, "outcome": "unknown"}}
-    try:
-        save_status(dash_status)
-    except OSError:
-        dash_status["slot_alerts"] = alerts
-        logger.warning("outcome=push_skipped reason=state_not_saved")
-        return
-
-    outcome = push_ntfy(
-        logger, config["ntfy_topic"], "Slot within range!", body, priority="urgent", track_delivery=True
-    )
+    outcome = push_ntfy(logger, config["ntfy_topic"], "Slot within range!", body, priority="urgent")
     if outcome.ok:
-        result = "sent"
-    elif outcome.retryable:
-        result = "retry"
-    elif outcome.delivery_unknown:
-        result = "unknown"
-    else:
-        result = "failed"
-    if result in ("retry", "unknown") and outcome.retry_at is not None:
-        dash_status["ntfy_retry_at"] = outcome.retry_at
-    dash_status["slot_alerts"][key] = {"attempts": attempts, "outcome": result}
+        logger.info("outcome=slot_alert_sent detail=%r", hit)
+    return outcome.ok
 
 
 def _handle_auth_expired(logger, dash_status, config, status, stage):
@@ -1098,7 +1062,6 @@ def run_check(logger, dash_status):
         }
         for w, t, dt, n, organization_id, exam_id in hits
     ]
-    _update_slot_alert_history(dash_status, config, hit_dicts, now.date())
 
     if hits:
         exam_labels = {"Theoretical": "theory", "Practice": "practice"}
@@ -1117,18 +1080,21 @@ def run_check(logger, dash_status):
         urgent = is_urgent(datetime.fromisoformat(fastest["datetime"]), config)
         if urgent:
             signature = push_signature(fastest)
-            _send_slot_alert(logger, dash_status, config, fastest, signature)
-            # This legacy marker now gates only the existing browser action.
+            if signature != _last_alert_signature(dash_status):
+                if _send_slot_alert(logger, config, fastest):
+                    dash_status["last_alert_signature"] = signature
             if signature != dash_status.get("last_push_signature"):
                 dash_status["last_push_signature"] = signature
                 booking_launch.trigger_open_browser(logger, config, target_hit=fastest)
         else:
             dash_status["last_push_signature"] = None
+            dash_status["last_alert_signature"] = None
 
         update_status(dash_status, "slot_found", "", hit_dicts, urgent=urgent)
     else:
         logger.info("outcome=no_slot status=%s", status)
         dash_status["last_push_signature"] = None
+        dash_status["last_alert_signature"] = None
         update_status(dash_status, "no_slot", "", hit_dicts)
 
 
