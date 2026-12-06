@@ -661,6 +661,11 @@ def main():
 
     signal.signal(signal.SIGTERM, _terminate)
 
+    # stdout/stderr are redirected to a plain file (AUTO_REFRESH_LOG_FILE) when
+    # launched via auth.launch.trigger_auto_refresh(), which fully-buffers by
+    # default for a non-tty: line buffering makes the diagnostics land in the
+    # file promptly instead of hours later. backslashreplace keeps a legacy
+    # console code page (e.g. CP1251) from crashing on Polish page labels.
     configure_output(utf8=args.utf8_output)
 
     owner = relogin_control.new_owner()

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from info_kierowca_notifier.browser import cdp as cdp_client
+from info_kierowca_notifier.auth.diagnostics import log as log_diagnostic
 from info_kierowca_notifier.auth.sms import OTP_RE
 
 
@@ -66,7 +67,7 @@ class ProfilZaufanyProvider:
         self.overall_timeout = overall_timeout
         self.otp_settle_delay = otp_settle_delay
         self.otp_confirm_delay = otp_confirm_delay
-        self.logger = logger or (lambda message: print(message))
+        self.logger = logger or log_diagnostic
         self.state = PZState.START
         self.used_codes = set()
         self.cancelled = None
