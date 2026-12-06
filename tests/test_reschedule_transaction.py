@@ -823,6 +823,11 @@ class LaunchGateTests(unittest.TestCase):
         self.assertNotIn("--confirm-reschedule", result["cmd"])
         result["record"].assert_not_called()
 
+    def test_the_child_is_told_to_write_utf8(self):
+        # A redirected log file carries no encoding, so without this flag the
+        # child inherits the locale code page and crashes on Polish text (#111).
+        self.assertIn("--utf8-output", self._trigger()["cmd"])
+
     def test_the_reschedule_log_is_owner_only(self):
         result = self._trigger()
         if os.name == "posix":

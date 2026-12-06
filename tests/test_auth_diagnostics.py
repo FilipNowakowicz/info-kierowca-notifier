@@ -5,6 +5,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from info_kierowca_notifier import console
 from info_kierowca_notifier.auth import diagnostics, session
 
 
@@ -18,7 +19,7 @@ class AuthDiagnosticsTests(unittest.TestCase):
             redirect_stdout(out),
             redirect_stderr(err),
         ):
-            diagnostics.configure_output(utf8=True)
+            console.configure_output(utf8=True)
             diagnostics.log(polish)
             print(polish, file=err)
             self.assertEqual(stdout.getvalue().decode("utf-8").splitlines(), [polish])
@@ -43,7 +44,7 @@ class AuthDiagnosticsTests(unittest.TestCase):
             redirect_stdout(None),
             redirect_stderr(err),
         ):
-            diagnostics.configure_output(utf8=True)
+            console.configure_output(utf8=True)
             self.assertEqual(err.encoding, "utf-8")
 
     def test_windowed_cookie_wait_keeps_click_diagnostics_in_utf8_log(self):

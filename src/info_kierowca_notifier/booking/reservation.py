@@ -39,6 +39,7 @@ from info_kierowca_notifier.browser.chrome import (
     find_chrome,
 )
 from info_kierowca_notifier import ntfy_transport
+from info_kierowca_notifier.console import configure_output
 from info_kierowca_notifier.booking import transaction as rt
 
 from info_kierowca_notifier.paths import CATEGORIES_FILE, CONFIG_FILE, RESCHEDULE_CONFIRM_COOLDOWN_FILE, STATE_DIR  # noqa: E402
@@ -1977,7 +1978,13 @@ def main():
                         help="After opening step 2, select the exact hit and stop on preliminary summary")
     parser.add_argument("--confirm-reschedule", action="store_true",
                         help="After verified preliminary summary, click once to create the reservation")
+    parser.add_argument("--utf8-output", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+
+    # booking.launch redirects our output to RESCHEDULE_LOG_FILE; without this
+    # a Windows code page such as CP1251 cannot encode the Polish labels and
+    # WORD names printed below, and the first one kills the helper (#111).
+    configure_output(utf8=args.utf8_output)
 
     if not cdp_client.SESSION_FILE.exists():
         raise SystemExit(f"No session found at {cdp_client.SESSION_FILE} — log in first.")

@@ -167,7 +167,10 @@ def setup_logger():
     logger = logging.getLogger("info-kierowca-notifier")
     logger.setLevel(logging.INFO)
     handler = _PrivateRotatingFileHandler(
-        LOG_FILE, maxBytes=2_000_000, backupCount=3
+        LOG_FILE, maxBytes=2_000_000, backupCount=3,
+        # Not the locale code page: a CP1251 Windows machine would otherwise
+        # drop any record containing a Polish WORD name or page label.
+        encoding="utf-8", errors="backslashreplace",
     )
     handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
     logger.addHandler(handler)
