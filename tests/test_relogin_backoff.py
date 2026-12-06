@@ -169,9 +169,20 @@ class TriggerAutoRefreshBackoffTests(unittest.TestCase):
         self.assertEqual(outcome, auth_launch.TRIGGER_MANUAL_RETRY_LAUNCHED)
         popen.assert_called_once_with(
             ["Zażółć.exe", "--internal-auto-refresh", "--utf8-output"],
-            stdout=None, stderr=None, start_new_session=True,
+            stdout=auth_launch.subprocess.DEVNULL, stderr=auth_launch.subprocess.DEVNULL,
+            start_new_session=True,
         )
         self.logger.warning.assert_called_once()
+
+    def test_unavailable_state_dir_is_a_launch_failure(self):
+        with patch.object(auth_launch.sys, "frozen", True, create=True), patch.object(
+            auth_launch.chrome, "chrome_available", return_value=True
+        ), patch.object(
+            auth_launch, "ensure_state_dir", side_effect=PermissionError("read-only state dir")
+        ), patch.object(auth_launch.subprocess, "Popen") as popen:
+            outcome = auth_launch.trigger_auto_refresh(self.logger, {}, force=True)
+        self.assertEqual(outcome, auth_launch.TRIGGER_LAUNCH_FAILED)
+        popen.assert_not_called()
 
     def test_frozen_launch_writes_utf8_header(self):
         with patch.object(auth_launch.sys, "frozen", True, create=True), patch.object(

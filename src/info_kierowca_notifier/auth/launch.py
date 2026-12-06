@@ -190,17 +190,23 @@ def trigger_auto_refresh(logger, config, force=False, notify_phone=True):
     # in frozen builds. The redirected file handle carries no encoding.
     cmd.append("--utf8-output")
     try:
+        # The helper needs the state directory for its lock, so a failure
+        # here is a launch failure, not just a missing log.
+        ensure_state_dir()
         with ExitStack() as stack:
             try:
-                ensure_state_dir()
                 logf = stack.enter_context(open_log(AUTO_REFRESH_LOG_FILE))
                 header = f"\n--- {datetime.now().isoformat()} launching: {cmd!r} ---\n"
                 logf.write(header.encode("utf-8", "backslashreplace"))
             except OSError as e:
                 logger.warning("outcome=auto_refresh_log_unavailable detail=%a", str(e))
                 logf = None
+            # Without a log, discard output rather than inherit this process's
+            # handles: a caller capturing them would wait on the whole QR login.
             subprocess.Popen(
-                cmd, stdout=logf, stderr=subprocess.STDOUT if logf is not None else None,
+                cmd,
+                stdout=logf if logf is not None else subprocess.DEVNULL,
+                stderr=subprocess.STDOUT if logf is not None else subprocess.DEVNULL,
                 start_new_session=True,
             )
         logger.info("outcome=auto_refresh_launched")
