@@ -5,6 +5,24 @@ All notable changes to **Info Kierowca Notifier** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
+## [2.5.1] - 2026-12-06
+Bug fixes, mostly for Windows and for notifications. Thanks @tutuu9 for the reports and fixes in #108 and #110.
+
+### Fixed
+- Windows: mObywatel login and the booking helper no longer crash when logging Polish text on systems with a non-Polish code page such as CP1251 (#109, #110, #111, #112).
+- A slot alert that ntfy temporarily failed to accept is retried on later checks (up to two retries) instead of being marked as sent (#107, #108).
+- Push notifications with non-ASCII characters in the title, including the one sent after an automatic reservation, are now sent (#113).
+- Checking no longer stops silently after a failed status write or an invalid `poll_interval_seconds` in a hand-edited config (#113).
+- A check running at the same time can no longer undo a fresh login or Reset account (#113, #114).
+- A booking browser that failed to launch is retried, and auto-confirm is no longer held back for 15 minutes when the helper exits before submitting anything (#113).
+- An unreadable relogin backoff file no longer bypasses the limit of 3 failed automatic Profil Zaufany logins (#113).
+- Two login helpers started close together can no longer both run and submit the Profil Zaufany password twice (#114).
+- Windows: saving or deleting state files is retried briefly while another process has them open, and state files are always read and written as UTF-8 (#114).
+
+### Changed
+- Running from source now requires Python 3.10 or newer (#103). The downloadable apps are not affected.
+- The test suite now also runs on Windows in CI (#116).
+
 ## [2.5.0] - 2026-10-15
 First release from this repository since 2.3.1. Includes the 2.4.x work by @dragon791 (#95, merged via #96; details in the 2.4.x entries below). Highlights and follow-up fixes:
 
