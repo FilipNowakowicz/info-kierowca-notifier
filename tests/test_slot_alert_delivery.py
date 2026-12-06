@@ -123,6 +123,18 @@ class SlotAlertDeliveryTests(unittest.TestCase):
         self.assertEqual(self.push.call_count, 2)
         self.assertEqual(self.booking.call_count, 2)
 
+    def test_slot_returning_after_a_failed_alert_is_alerted_again(self):
+        later = dict(self.exam)
+        self.push.side_effect = [accepted(), http_error(503), accepted()]
+        self.poll()
+        self.exams = [{**self.exam, "theoryDateTime": "2099-09-01T10:00:00"}]
+        self.poll()
+        self.exams = [later]
+        self.poll()
+
+        self.assertEqual(self.push.call_count, 3)
+        self.assertEqual(self.booking.call_count, 3)
+
     def test_legacy_marker_still_suppresses_duplicate_alerts(self):
         self.status["last_push_signature"] = ["WORD Test", "Theoretical", self.exam["theoryDateTime"]]
         notifier.save_status(self.status)

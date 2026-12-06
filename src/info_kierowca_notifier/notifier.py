@@ -1081,8 +1081,10 @@ def run_check(logger, dash_status):
         if urgent:
             signature = push_signature(fastest)
             if signature != _last_alert_signature(dash_status):
-                if _send_slot_alert(logger, config, fastest):
-                    dash_status["last_alert_signature"] = signature
+                # On failure clear the marker rather than keep an older slot:
+                # if that slot returns as the fastest, it is alerted again.
+                sent = _send_slot_alert(logger, config, fastest)
+                dash_status["last_alert_signature"] = signature if sent else None
             if signature != dash_status.get("last_push_signature"):
                 dash_status["last_push_signature"] = signature
                 booking_launch.trigger_open_browser(logger, config, target_hit=fastest)
