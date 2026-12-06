@@ -1,3 +1,5 @@
+import email.header
+import http.client
 import ssl
 import urllib.error
 import unittest
@@ -23,6 +25,35 @@ class _Response:
 
 
 class NtfyTransportTests(unittest.TestCase):
+    def test_non_ascii_titles_survive_http_header_serialization(self):
+        # The reservation-result pushes use an em dash; http.client encodes
+        # headers as Latin-1, so these used to fail before reaching ntfy.
+        for title in (
+            "info-kierowca: reservation created — payment/review required",
+            "WORD Białystok — zażółć gęślą jaźń",
+            "Slot within range!",
+        ):
+            sent = []
+
+            def serialize(request, timeout=None):
+                connection = http.client.HTTPConnection("ntfy.invalid")
+                connection.putrequest("POST", "/topic")
+                for name, value in request.header_items():
+                    connection.putheader(name, value)
+                sent.append(request.get_header("Title"))
+                return _Response(200)
+
+            with mock.patch("info_kierowca_notifier.ntfy_transport.tls_transport.urlopen", side_effect=serialize):
+                outcome = ntfy_transport.push_ntfy("private-topic", title, "Body")
+            self.assertTrue(outcome.ok, title)
+            decoded = "".join(
+                part.decode(charset or "ascii") if isinstance(part, bytes) else part
+                for part, charset in email.header.decode_header(sent[0])
+            )
+            self.assertEqual(decoded, title)
+            if title.isascii():
+                self.assertEqual(sent[0], title)
+
     def test_success_requires_a_2xx_response(self):
         with mock.patch("info_kierowca_notifier.ntfy_transport.tls_transport.urlopen", return_value=_Response(201)) as urlopen:
             outcome = ntfy_transport.push_ntfy("private-topic", "Title", "Body", priority="urgent")

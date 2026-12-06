@@ -59,7 +59,16 @@ class RetryBackoff:
                     or next_attempt_at - last_failure_at > self.max_delay):
                 raise ValueError("invalid or stale backoff state")
             return state
-        except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        except FileNotFoundError:
+            # Nothing to discard. Deleting here could remove a failure record
+            # another process published between our open() and the unlink.
+            return None
+        except OSError:
+            # Unreadable is not "no failures": treating it so would let an
+            # automatic Profil Zaufany attempt bypass the failure cap. Raise,
+            # so the caller launches nothing this time.
+            raise
+        except (ValueError, TypeError, KeyError, json.JSONDecodeError):
             self.clear()
             return None
 
@@ -119,7 +128,11 @@ class RetryBackoff:
         self.clear()
 
     def clear(self):
+        """Best-effort: a delete that fails (on Windows, while another process
+        has the file open) must not turn a just-completed login into a
+        recorded failure, or make the poll thread's paused-relogin check
+        raise."""
         try:
-            self.path.unlink()
-        except FileNotFoundError:
+            self.path.unlink(missing_ok=True)
+        except OSError:
             pass

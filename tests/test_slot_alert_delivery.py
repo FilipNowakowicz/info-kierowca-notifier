@@ -144,6 +144,19 @@ class SlotAlertDeliveryTests(unittest.TestCase):
         self.push.assert_not_called()
         self.booking.assert_not_called()
 
+    def test_a_failed_browser_launch_is_retried_on_the_next_poll(self):
+        self.push.return_value = accepted()
+        self.booking.side_effect = [
+            notifier.booking_launch.TRIGGER_LAUNCH_FAILED,
+            notifier.booking_launch.TRIGGER_LAUNCHED,
+        ]
+        self.poll()
+        self.poll()
+        self.poll()
+
+        self.push.assert_called_once()
+        self.assertEqual(self.booking.call_count, 2)
+
     def test_disabled_alerts_do_not_gate_booking(self):
         self.config["phone_alerts"] = False
         self.poll()

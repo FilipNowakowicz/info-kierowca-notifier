@@ -123,7 +123,10 @@ def check_session_valid():
     session = notifier.load_json(notifier.SESSION_FILE)
     status, _body, _headers = client.do_request(client.REFRESH_URL, session, method="GET")
     if status == 204:
-        notifier.save_json(notifier.SESSION_FILE, session)
+        try:
+            notifier.save_refreshed_session(session)
+        except OSError:
+            pass  # the session is valid either way; the next poll writes it back
         return True
     return False
 

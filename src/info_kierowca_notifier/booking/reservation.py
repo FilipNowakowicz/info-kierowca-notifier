@@ -1033,8 +1033,24 @@ def release_confirm_cooldown():
     cost 15 minutes of confirm attempts for nothing. Only ever called from
     paths where nothing was submitted; once the marker for the real click goes
     down, the gate stays up regardless of outcome.
+
+    Only a gate still in its launch-time state ("LAUNCHED") is dropped. One
+    refreshed right before a submit click ("PENDING", "CREATE_CLICKED", ...)
+    belongs to an attempt that may have submitted, possibly another helper
+    started by hand, and must stay up for its full 15 minutes.
     """
     try:
+        try:
+            raw = RESCHEDULE_CONFIRM_COOLDOWN_FILE.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return True
+        try:
+            outcome = json.loads(raw).get("outcome")
+        except (ValueError, AttributeError):
+            outcome = None
+        if outcome != "LAUNCHED":
+            print("Leaving the confirm-reschedule cooldown armed: it belongs to a submit attempt.")
+            return False
         RESCHEDULE_CONFIRM_COOLDOWN_FILE.unlink(missing_ok=True)
         return True
     except Exception as e:
@@ -1986,6 +2002,20 @@ def main():
     # WORD names printed below, and the first one kills the helper (#111).
     configure_output(utf8=args.utf8_output)
 
+    # booking.launch arms the confirm cooldown before starting us. Every exit
+    # before try_select_target_slot() is reached (no session, Chrome failed,
+    # Krok 1 failed, bad target) is before any submit click, so release the
+    # gate there; from the hand-off on, try_select_target_slot() owns it and a
+    # crash keeps it armed, which is the safe direction.
+    progress = {"handed_off": False}
+    try:
+        _open_and_drive(args, progress)
+    finally:
+        if args.confirm_reschedule and not progress["handed_off"]:
+            release_confirm_cooldown()
+
+
+def _open_and_drive(args, progress):
     if not cdp_client.SESSION_FILE.exists():
         raise SystemExit(f"No session found at {cdp_client.SESSION_FILE} — log in first.")
     session = json.loads(cdp_client.SESSION_FILE.read_text())
@@ -2019,6 +2049,7 @@ def main():
         else:
             if open_reservation_results("127.0.0.1", args.port, target, page_target=page_target):
                 if args.auto_select_slot:
+                    progress["handed_off"] = True
                     try_select_target_slot(
                         "127.0.0.1", args.port, args.target_slot,
                         confirm=args.confirm_reschedule, page_target=page_target,
