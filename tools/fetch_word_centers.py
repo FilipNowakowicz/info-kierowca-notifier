@@ -26,7 +26,7 @@ OUTPUT_FILE = WORD_CENTERS_FILE
 def main():
     if not SESSION_FILE.exists():
         raise SystemExit(f"No session.json at {SESSION_FILE} — log in first.")
-    with open(SESSION_FILE) as f:
+    with open(SESSION_FILE, encoding="utf-8") as f:
         session = json.load(f)
 
     status, body, headers = client.do_request(DICT_URL, session, method="GET")
@@ -43,7 +43,7 @@ def main():
         key=lambda c: c["name"],
     )
 
-    with open(OUTPUT_FILE, "w") as f:
+    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
         json.dump(active, f, ensure_ascii=False, indent=2)
         f.write("\n")
 

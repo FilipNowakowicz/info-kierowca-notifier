@@ -92,7 +92,7 @@ def _live_codes(session):
 def main():
     if not SESSION_FILE.exists():
         raise SystemExit(f"No session.json at {SESSION_FILE} — log in first.")
-    with open(SESSION_FILE) as f:
+    with open(SESSION_FILE, encoding="utf-8") as f:
         session = json.load(f)
 
     live = _live_codes(session)
@@ -119,7 +119,7 @@ def main():
         rows.append({"id": cid, "code": disp, "label": label})
 
     rows.sort(key=lambda c: c["id"])
-    with open(OUTPUT_FILE, "w") as f:
+    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
         json.dump(rows, f, ensure_ascii=False, indent=2)
         f.write("\n")
     print(f"Wrote {len(rows)} categories to {OUTPUT_FILE}")

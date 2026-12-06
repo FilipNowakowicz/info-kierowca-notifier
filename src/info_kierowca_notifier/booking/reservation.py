@@ -38,6 +38,7 @@ from info_kierowca_notifier.browser.chrome import (
     ensure_private_profile_dir,
     find_chrome,
 )
+from info_kierowca_notifier import fileio
 from info_kierowca_notifier import ntfy_transport
 from info_kierowca_notifier.console import configure_output
 from info_kierowca_notifier.booking import transaction as rt
@@ -911,7 +912,7 @@ def read_config():
     config.json with a near-empty dict.
     """
     try:
-        return json.loads(CONFIG_FILE.read_text())
+        return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
     except Exception:
         return {}
 
@@ -957,7 +958,7 @@ def update_current_slot_date(new_date_iso):
     from.
     """
     try:
-        config = json.loads(CONFIG_FILE.read_text())
+        config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
         config["current_slot_date"] = new_date_iso
         write_private_json(CONFIG_FILE, config)
         print(f"Updated current_slot_date to {new_date_iso} in config.json.")
@@ -987,7 +988,7 @@ def write_private_json(path, payload):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             stream.write(json.dumps(payload, indent=2))
-        os.replace(tmp, path)
+        fileio.replace(tmp, path)
     except Exception:
         try:
             os.unlink(tmp)
@@ -1051,7 +1052,7 @@ def release_confirm_cooldown():
         if outcome != "LAUNCHED":
             print("Leaving the confirm-reschedule cooldown armed: it belongs to a submit attempt.")
             return False
-        RESCHEDULE_CONFIRM_COOLDOWN_FILE.unlink(missing_ok=True)
+        fileio.unlink(RESCHEDULE_CONFIRM_COOLDOWN_FILE)
         return True
     except Exception as e:
         print(f"Couldn't clear the confirm-reschedule cooldown file ({e!r}).")
@@ -2018,7 +2019,7 @@ def main():
 def _open_and_drive(args, progress):
     if not cdp_client.SESSION_FILE.exists():
         raise SystemExit(f"No session found at {cdp_client.SESSION_FILE} — log in first.")
-    session = json.loads(cdp_client.SESSION_FILE.read_text())
+    session = json.loads(cdp_client.SESSION_FILE.read_text(encoding="utf-8"))
     cookies = session.get("cookies", {})
     missing = cdp_client.COOKIE_NAMES - cookies.keys()
     if missing:

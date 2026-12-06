@@ -8,6 +8,7 @@ from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 
+from info_kierowca_notifier import fileio
 from info_kierowca_notifier.auth import relogin_control
 from info_kierowca_notifier.auth import session as auto_refresh_session
 from info_kierowca_notifier.auth.diagnostics import open_log
@@ -151,13 +152,10 @@ def trigger_auto_refresh(logger, config, force=False, notify_phone=True):
         if automatic:
             backoff.record_failure("browser_unavailable")
         return TRIGGER_NO_BROWSER
-    if AUTO_REFRESH_LOCK.exists():
-        pid = relogin_control.lock_pid(AUTO_REFRESH_LOCK)
-        if pid is not None and relogin_control.process_alive(pid):
-            logger.info("outcome=auto_refresh_skipped detail=already_running pid=%s", pid)
-            return TRIGGER_ALREADY_RUNNING
-        # Malformed or stale lock — safe to remove before launching.
-        AUTO_REFRESH_LOCK.unlink(missing_ok=True)
+    pid = _clear_stale_lock()
+    if pid is not None:
+        logger.info("outcome=auto_refresh_skipped detail=already_running pid=%s", pid)
+        return TRIGGER_ALREADY_RUNNING
     if getattr(sys, "frozen", False):
         cmd = [sys.executable, "--internal-auto-refresh"]
     else:
@@ -241,9 +239,7 @@ def restart_auto_refresh(
         return TRIGGER_RESTART_LAUNCHED if outcome == TRIGGER_MANUAL_RETRY_LAUNCHED else outcome
 
     owner = relogin_control.read_lock(AUTO_REFRESH_LOCK)
-    pid = relogin_control.lock_pid(AUTO_REFRESH_LOCK)
-    if pid is None or not relogin_control.process_alive(pid):
-        AUTO_REFRESH_LOCK.unlink(missing_ok=True)
+    if _clear_stale_lock() is None:
         outcome = trigger_auto_refresh(logger, config, force=True, notify_phone=False)
         return TRIGGER_RESTART_LAUNCHED if outcome == TRIGGER_MANUAL_RETRY_LAUNCHED else outcome
     if owner is None:
@@ -282,6 +278,26 @@ def restart_auto_refresh(
         logger.info("outcome=auto_refresh_restart_launched")
         return TRIGGER_RESTART_LAUNCHED
     return outcome
+
+
+def _clear_stale_lock():
+    """Remove AUTO_REFRESH_LOCK unless a live helper holds it, and return
+    that helper's pid (None when there is none now).
+
+    Runs under the guard auth.session.acquire_lock() takes, so it never
+    reads a lock that is still being written, and never deletes one a new
+    helper published after this judged the old one dead.
+    """
+    if not AUTO_REFRESH_LOCK.exists():
+        return None
+    with fileio.exclusive(AUTO_REFRESH_LOCK):
+        if not AUTO_REFRESH_LOCK.exists():
+            return None
+        pid = relogin_control.lock_pid(AUTO_REFRESH_LOCK)
+        if pid is not None and relogin_control.process_alive(pid):
+            return pid
+        AUTO_REFRESH_LOCK.unlink(missing_ok=True)  # malformed or stale
+        return None
 
 
 def auto_refresh_in_progress():

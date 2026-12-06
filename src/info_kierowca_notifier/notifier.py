@@ -20,6 +20,7 @@ import time
 from datetime import date, datetime, timedelta
 
 from info_kierowca_notifier import client
+from info_kierowca_notifier import fileio
 from info_kierowca_notifier.auth import launch as auth_launch
 from info_kierowca_notifier import ntfy_transport
 from info_kierowca_notifier.booking import launch as booking_launch
@@ -192,7 +193,7 @@ def setup_logger():
 
 
 def load_json(path):
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -222,9 +223,9 @@ def save_json(path, data):
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
-        tmp.replace(path)
+        fileio.replace(tmp, path)
     except Exception:
         tmp.unlink(missing_ok=True)
         raise
@@ -251,29 +252,30 @@ def save_refreshed_session(session):
     finishes meanwhile (Profil Zaufany's proactive relogin is designed to run
     alongside polling), or Reset account deleting the file, used to be undone
     by this write: the old cookies overwrote the fresh ones, or a reset
-    account's session came back. The check and the write are not one atomic
-    step, but the gap is now microseconds rather than a whole search.
+    account's session came back. The check and the write run under the
+    fileio.exclusive() guard that every session.json writer and Reset take.
 
     A file that exists but can't be read or parsed holds no usable session,
     so it is replaced: dropping the refreshed cookies there could leave the
     next poll with only a session the portal has already rotated away.
     """
-    try:
-        current = load_json(SESSION_FILE)
-    except FileNotFoundError:
-        return False  # Reset account removed it; don't bring it back
-    except (OSError, ValueError):
-        current = None
-    if isinstance(current, dict) and current.get("captured_at") != session.get("captured_at"):
-        return False
-    save_json(SESSION_FILE, session)
+    with fileio.exclusive(SESSION_FILE):
+        try:
+            current = load_json(SESSION_FILE)
+        except FileNotFoundError:
+            return False  # Reset account removed it; don't bring it back
+        except (OSError, ValueError):
+            current = None
+        if isinstance(current, dict) and current.get("captured_at") != session.get("captured_at"):
+            return False
+        save_json(SESSION_FILE, session)
     return True
 
 
 def publish_schedule(logger, status):
     """save_status() for loop()'s countdown bookkeeping, which runs outside
-    the run_check() guard: a failed write (Windows refusing the rename while
-    the dashboard reads the file, a full disk) is logged and retried on
+    the run_check() guard: a failed write (a Windows sharing conflict that
+    outlasts fileio.replace()'s retry, a full disk) is logged and retried on
     the next write instead of ending the poll thread. The schedule itself
     lives in memory; only the dashboard's copy goes stale meanwhile."""
     try:

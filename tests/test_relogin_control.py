@@ -100,6 +100,48 @@ class AtomicWriteTests(unittest.TestCase):
             self.assertIn(json.loads(path.read_text(encoding="utf-8"))["writer"], range(12))
             self.assertEqual(list(Path(directory).iterdir()), [path])
 
+    def test_a_failed_replace_never_closes_a_reused_descriptor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "control.json"
+            with patch.object(relogin_control.fileio, "replace", side_effect=PermissionError), \
+                 patch.object(relogin_control.os, "close") as close:
+                with self.assertRaises(PermissionError):
+                    relogin_control._atomic_write(path, {"writer": 1})
+            close.assert_not_called()
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+
+class CreateLockTests(unittest.TestCase):
+    def test_only_one_of_many_concurrent_helpers_gets_the_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "auto-refresh.lock"
+            barrier = threading.Barrier(12)
+            results = []
+
+            def take(index):
+                barrier.wait()
+                owner = relogin_control.ReloginOwner(1000 + index, f"token-{index}")
+                results.append((relogin_control.create_lock(path, owner), owner))
+
+            threads = [threading.Thread(target=take, args=(index,)) for index in range(12)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+            winners = [owner for won, owner in results if won]
+            self.assertEqual(len(winners), 1)
+            self.assertEqual(relogin_control.read_lock(path), winners[0])
+            self.assertEqual(list(Path(directory).iterdir()), [path])
+
+    def test_an_existing_lock_is_never_replaced(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "auto-refresh.lock"
+            first = relogin_control.ReloginOwner(1, "first")
+            self.assertTrue(relogin_control.create_lock(path, first))
+            self.assertFalse(relogin_control.create_lock(path, relogin_control.ReloginOwner(2, "second")))
+            self.assertEqual(relogin_control.read_lock(path), first)
+
 
 if __name__ == "__main__":
     unittest.main()

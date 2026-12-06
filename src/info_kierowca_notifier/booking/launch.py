@@ -43,7 +43,7 @@ def confirm_reschedule_cooldown_active():
     cooldown already elapsed.
     """
     try:
-        raw = RESCHEDULE_CONFIRM_COOLDOWN_FILE.read_text().strip()
+        raw = RESCHEDULE_CONFIRM_COOLDOWN_FILE.read_text(encoding="utf-8").strip()
         if raw.startswith("{"):
             raw = json.loads(raw)["attempted_at"]
         last = datetime.fromisoformat(raw)

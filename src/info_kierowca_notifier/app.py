@@ -30,6 +30,7 @@ from info_kierowca_notifier.web import guard
 from info_kierowca_notifier.web import server as dashboard_server
 from info_kierowca_notifier import notifier
 from info_kierowca_notifier import client
+from info_kierowca_notifier import fileio
 from info_kierowca_notifier.auth import launch as auth_launch
 from info_kierowca_notifier.booking import launch as booking_launch
 from info_kierowca_notifier.booking import reservation as open_logged_in_browser
@@ -460,8 +461,13 @@ def reset_account_state(config, *, store=None, config_file=None,
         except credential_store.CredentialStorageUnavailable:
             warning = RESET_CREDENTIAL_WARNING
             logger.warning("outcome=account_reset credential_cleanup=failed")
-    config_file.unlink(missing_ok=True)
-    session_file.unlink(missing_ok=True)
+    # Retried on Windows, where a poll reading either file at that moment
+    # blocks the delete; a half-done reset would leave the old session behind.
+    fileio.unlink(config_file)
+    # Under the session guard, so a poll's cookie write-back that already
+    # checked the file can't recreate it after the delete.
+    with fileio.exclusive(session_file):
+        fileio.unlink(session_file)
     logger.info("outcome=account_reset")
     return warning
 

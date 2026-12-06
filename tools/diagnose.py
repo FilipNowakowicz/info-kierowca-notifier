@@ -33,6 +33,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from info_kierowca_notifier.console import configure_output
 from info_kierowca_notifier.auth import session as ars
 from info_kierowca_notifier.browser import cdp as cdp_client
 from info_kierowca_notifier.browser import chrome as browser_chrome
@@ -80,8 +81,10 @@ def _redact_page_state(raw):
 
 
 def log(msg=""):
-    print(msg)
+    # Keep the line before printing it: the report file is written as UTF-8,
+    # and a console that cannot show a Polish label must not lose it there.
     REPORT_LINES.append(str(msg))
+    print(msg)
 
 
 def section(title):
@@ -334,6 +337,9 @@ def write_report():
 
 
 def main():
+    # A legacy code page (CP1251) or a redirect to a file would otherwise
+    # raise UnicodeEncodeError on the first Polish page label (#109, #111).
+    configure_output(utf8=False)
     section("info-kierowca-notifier Windows diagnostic")
     log(f"generated: {datetime.now().isoformat()}")
     log(f"platform: {safe(platform.platform)}")
