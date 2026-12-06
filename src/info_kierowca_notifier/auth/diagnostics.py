@@ -19,17 +19,6 @@ def open_log(path):
     return open(path, "ab", buffering=0, opener=open_private)
 
 
-def configure_output(*, utf8):
-    options = {"line_buffering": True, "errors": "backslashreplace"}
-    if utf8:
-        options["encoding"] = "utf-8"
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(**options)
-        except (AttributeError, OSError, ValueError):
-            pass  # A windowed executable may have no streams at all.
-
-
 def log(message):
     line = message + "\n"
     for stream in (sys.stdout, sys.stderr):

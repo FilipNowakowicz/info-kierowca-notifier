@@ -40,7 +40,8 @@ from info_kierowca_notifier.browser.clicking import (
 )
 from info_kierowca_notifier.auth import providers as auth_providers
 from info_kierowca_notifier.auth import credentials as credential_store
-from info_kierowca_notifier.auth.diagnostics import configure_output, log as log_diagnostic
+from info_kierowca_notifier.auth.diagnostics import log as log_diagnostic
+from info_kierowca_notifier.console import configure_output
 from info_kierowca_notifier.auth import sms as sms_provider
 from info_kierowca_notifier import ntfy_transport
 from info_kierowca_notifier.auth import relogin_control

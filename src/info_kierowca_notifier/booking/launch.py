@@ -184,9 +184,13 @@ def trigger_open_browser(logger, config, auto_click=True, target_hit=None):
                 logger.info("outcome=confirm_reschedule_skipped detail=cooldown_unwritable")
             else:
                 cmd.append("--confirm-reschedule")
+    # The child picks its own stream encoding (see reservation.main()); a
+    # redirected file handle carries none, so it would otherwise inherit the
+    # locale code page and crash on Polish text under e.g. CP1251 (#111).
+    cmd.append("--utf8-output")
     try:
         RESCHEDULE_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with open(RESCHEDULE_LOG_FILE, "a") as logf:
+        with open(RESCHEDULE_LOG_FILE, "a", encoding="utf-8", errors="backslashreplace") as logf:
             _restrict_log_permissions(RESCHEDULE_LOG_FILE)
             logf.write(f"\n--- {datetime.now().isoformat()} launching: {cmd!r} ---\n")
             logf.flush()

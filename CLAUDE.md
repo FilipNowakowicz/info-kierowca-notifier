@@ -866,7 +866,10 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
 - `~/.local/state/info-kierowca-notifier/reschedule.log` — plain append-only log of
   `booking/reschedule.py`'s own `print()`s when auto-triggered, including every fail-closed
   abstention reason from the slot/summary matching; chmod 0600 like every other state file (it
-  inherited the umask until 2026-08-11). `reschedule-diagnostics/` (0700) holds the per-transaction
+  inherited the umask until 2026-08-11). Written as UTF-8: `booking.launch` passes `--utf8-output` and
+  `reservation.main()` calls `console.configure_output()` (shared with `auth/session.py`), since a
+  redirected stream otherwise takes the locale code page and a CP1251 Windows machine crashed the
+  helper on the first Polish WORD name or label (#111). `notifier.log` is UTF-8 for the same reason. `reschedule-diagnostics/` (0700) holds the per-transaction
   sanitised traces, and `reschedule-confirm-cooldown` is the 15-minute repeat-confirm gate.
 - `~/.local/state/info-kierowca-notifier/auto-refresh.log` — plain append-only log of
   `src/info_kierowca_notifier/auth/session.py`'s own `print()`s when auto-triggered (see `src/info_kierowca_notifier/auth/session.py`

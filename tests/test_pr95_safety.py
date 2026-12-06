@@ -1,6 +1,7 @@
 """Regression coverage for the fixes layered on top of the v2.4.x reservation
 and rate-limit work: proactive search-quota gating, a pause wait that can't
 block forever, and wizard clicks that never retry after a lost CDP response."""
+import io
 import json
 import logging
 import socket
@@ -9,6 +10,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from contextlib import redirect_stdout
 from unittest import mock
 
 from info_kierowca_notifier import client, notifier
@@ -176,7 +178,10 @@ class WizardClickRetryTests(unittest.TestCase):
              mock.patch.object(reservation, "wait_for_page_text", return_value=True), \
              mock.patch.object(reservation, "wait_and_click_radio_selector", return_value=True), \
              mock.patch.object(reservation, "summary_matches_target", return_value=True), \
-             mock.patch.object(reservation, "click_confirm_once") as final_click:
+             mock.patch.object(reservation, "click_confirm_once") as final_click, \
+             redirect_stdout(io.StringIO()):
+            # Captured so the Polish progress lines cannot hit a CP1251 test
+            # console; the real helper's streams are set up by main() (#111).
             reservation.try_select_target_slot("127.0.0.1", 9555, target, confirm=False)
 
         self.assertEqual(len(strict_flags), 3)
