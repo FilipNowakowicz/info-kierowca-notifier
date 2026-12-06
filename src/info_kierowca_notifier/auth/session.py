@@ -40,6 +40,7 @@ from info_kierowca_notifier.browser.clicking import (
 )
 from info_kierowca_notifier.auth import providers as auth_providers
 from info_kierowca_notifier.auth import credentials as credential_store
+from info_kierowca_notifier.auth.diagnostics import configure_output, log as log_diagnostic
 from info_kierowca_notifier.auth import sms as sms_provider
 from info_kierowca_notifier import ntfy_transport
 from info_kierowca_notifier.auth import relogin_control
@@ -305,9 +306,9 @@ def try_auto_click(host, port, target=None):
         # Swallowed by design (Chrome may be mid-navigation) but logged: a
         # click failing here silently every 0.5s for the whole wait looks
         # identical, from the outside, to the tile chooser just never
-        # matching — this print is what tells the two apart in
+        # matching — this log is what tells the two apart in
         # AUTO_REFRESH_LOG_FILE after the fact.
-        print(f"try_auto_click error: {e!r}")
+        log_diagnostic(f"try_auto_click error: {e!r}")
         return None
     if result and result.get("clicked"):
         # The browser's URL/host and non-secret DOM identity are useful
@@ -318,7 +319,7 @@ def try_auto_click(host, port, target=None):
         # since a successful click is exactly the moment worth recording
         # what "known-good" page state looked like, for comparison against a
         # future stuck report's heartbeat line below.
-        print(
+        log_diagnostic(
             "auto-click result "
             f"label={result['requested_label']!r} matched={result['matched_text']!r} "
             f"url={result.get('page_url', '')!r} host={result['page_host']!r} tag={result['tag']!r} "
@@ -354,7 +355,7 @@ def register_and_navigate(host, port, target, url, script):
         )
         cdp_client.cdp_call(sock, 3, "Page.navigate", {"url": url})
     identifier = result.get("identifier")
-    print(f"auto-click observer script registered: identifier={identifier!r}")
+    log_diagnostic(f"auto-click observer script registered: identifier={identifier!r}")
     return identifier
 
 
@@ -388,9 +389,9 @@ def remove_observer_script(host, port, target, identifier):
             cdp_client.cdp_call(
                 sock, 1, "Page.removeScriptToEvaluateOnNewDocument", {"identifier": identifier}
             )
-        print("auto-click observer unregistered (final target reached)")
+        log_diagnostic("auto-click observer unregistered (final target reached)")
     except Exception as e:
-        print(f"couldn't unregister auto-click observer (non-fatal): {e!r}")
+        log_diagnostic(f"couldn't unregister auto-click observer (non-fatal): {e!r}")
 
 
 def open_google_messages_pairing(host="127.0.0.1", port=DEFAULT_PORT):
@@ -609,10 +610,10 @@ def wait_for_cookies(
             ):
                 reached_target = True
                 remove_observer_script(host, port, target, observer_identifier)
-            # try_auto_click() already prints on a successful click; this is
+            # try_auto_click() already logs a successful click; this is
             # only the "still waiting" case.
             elif diagnostics and not diagnostics.get("clicked") and time.monotonic() >= next_heartbeat:
-                print(
+                log_diagnostic(
                     "auto-click heartbeat: no target matched yet "
                     f"reason={diagnostics.get('reason')!r} url={diagnostics.get('page_url', '')!r} "
                     f"host={diagnostics.get('page_host', '')!r} "
@@ -649,6 +650,7 @@ def main():
     parser.add_argument(
         "--pz-confirm-delay", type=float, default=0, help=argparse.SUPPRESS
     )
+    parser.add_argument("--utf8-output", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     # Translate an external service-manager shutdown into SystemExit so the
@@ -661,18 +663,14 @@ def main():
 
     # stdout/stderr are redirected to a plain file (AUTO_REFRESH_LOG_FILE) when
     # launched via auth.launch.trigger_auto_refresh(), which fully-buffers by
-    # default for a non-tty — without this, prints below (including
-    # try_auto_click's failure logging) wouldn't actually land in the file
-    # until the process exits, which could be hours into an unattended wait.
-    try:
-        sys.stdout.reconfigure(line_buffering=True)
-        sys.stderr.reconfigure(line_buffering=True)
-    except AttributeError:
-        pass  # older Python without reconfigure(); harmless to skip
+    # default for a non-tty: line buffering makes the diagnostics land in the
+    # file promptly instead of hours later. backslashreplace keeps a legacy
+    # console code page (e.g. CP1251) from crashing on Polish page labels.
+    configure_output(utf8=args.utf8_output)
 
     owner = relogin_control.new_owner()
     if not acquire_lock(owner):
-        print("A refresh is already in progress (lock file present) — exiting.")
+        log_diagnostic("A refresh is already in progress (lock file present) — exiting.")
         return
 
     chrome_proc = None
@@ -692,12 +690,12 @@ def main():
         if login_method == "profil_zaufany":
             username, password = load_pz_credentials(config)
         chrome = find_chrome()
-        print(f"using browser: {chrome}")
+        log_diagnostic(f"using browser: {chrome}")
         ensure_private_profile_dir(PROFILE_DIR)
         try:
             cdp_client.wait_for_debug_port("127.0.0.1", args.port, timeout=0.2)
             chrome_proc = AttachedChrome("127.0.0.1", args.port)
-            print("using existing dedicated pairing browser")
+            log_diagnostic("using existing dedicated pairing browser")
         except Exception:
             chrome_proc = subprocess.Popen(
                 [
@@ -740,7 +738,7 @@ def main():
             provider = auth_providers.ProfilZaufanyProvider(
                 browser, messages, username, password,
                 otp_confirm_delay=args.pz_confirm_delay,
-                logger=lambda message: print(message),
+                logger=log_diagnostic,
             )
             provider.cancelled = lambda: relogin_control.restart_requested(
                 RESTART_REQUEST_FILE, owner
@@ -763,7 +761,7 @@ def main():
 
         if cookies is None:
             if chrome_proc.poll() is not None:
-                print("Chrome exited before logging in (crashed or was closed).")
+                log_diagnostic("Chrome exited before logging in (crashed or was closed).")
                 failure_reason = "browser_closed"
                 notify_desktop(
                     "info-kierowca: relogin failed",
@@ -771,7 +769,7 @@ def main():
                     "critical",
                 )
             else:
-                print(f"No login detected within {args.timeout}s.")
+                log_diagnostic(f"No login detected within {args.timeout}s.")
                 failure_reason = "authentication_timeout"
                 notify_desktop(
                     "info-kierowca: relogin timed out",
@@ -780,30 +778,30 @@ def main():
                 )
             if args.automatic:
                 delay = backoff.record_failure(failure_reason)
-                print(f"automatic relogin backoff: {delay}s ({failure_reason})")
+                log_diagnostic(f"automatic relogin backoff: {delay}s ({failure_reason})")
                 _maybe_notify_relogin_paused(backoff, login_method)
             sys.exit(1)
 
         cdp_client.write_session_file(cookies)
         backoff.record_success()
-        print(f"Wrote {len(cookies)} cookie(s) to {cdp_client.SESSION_FILE}")
+        log_diagnostic(f"Wrote {len(cookies)} cookie(s) to {cdp_client.SESSION_FILE}")
         notify_desktop(
             "info-kierowca: session refreshed",
             "Logged back in — the notifier will pick it up on the next check",
         )
     except ReloginRestartRequested:
         restart_shutdown = True
-        print("Explicit restart requested; closing the current QR login cleanly.")
+        log_diagnostic("Explicit restart requested; closing the current QR login cleanly.")
     except auth_providers.AuthenticationFailure as exc:
         reason = exc.reason
         if reason == "restart_requested":
             restart_shutdown = True
-            print("Explicit restart requested; closing the current Profil Zaufany login cleanly.")
+            log_diagnostic("Explicit restart requested; closing the current Profil Zaufany login cleanly.")
             return
-        print(f"Profil Zaufany authentication failed: {reason}")
+        log_diagnostic(f"Profil Zaufany authentication failed: {reason}")
         if args.automatic:
             delay = backoff.record_failure(reason)
-            print(f"automatic relogin backoff: {delay}s ({reason})")
+            log_diagnostic(f"automatic relogin backoff: {delay}s ({reason})")
             _maybe_notify_relogin_paused(backoff, login_method)
         messages = {
             "invalid_credentials": "Profil Zaufany credentials were rejected.",
@@ -821,10 +819,10 @@ def main():
     except (credential_store.CredentialStorageUnavailable,
             credential_store.CredentialNotFound):
         reason = "secure_credential_unavailable"
-        print(f"Profil Zaufany authentication failed: {reason}")
+        log_diagnostic(f"Profil Zaufany authentication failed: {reason}")
         if args.automatic:
             delay = backoff.record_failure(reason)
-            print(f"automatic relogin backoff: {delay}s ({reason})")
+            log_diagnostic(f"automatic relogin backoff: {delay}s ({reason})")
             _maybe_notify_relogin_paused(backoff, login_method)
         body = "Automatic Profil Zaufany login failed: secure credentials are unavailable."
         notify_desktop("info-kierowca: automatic login failed", body, "critical")
@@ -833,7 +831,7 @@ def main():
     except Exception:
         if args.automatic:
             delay = backoff.record_failure("authentication_flow_failed")
-            print(f"automatic relogin backoff: {delay}s (authentication_flow_failed)")
+            log_diagnostic(f"automatic relogin backoff: {delay}s (authentication_flow_failed)")
             _maybe_notify_relogin_paused(backoff, locals().get("login_method", "mobywatel"))
         raise
     finally:

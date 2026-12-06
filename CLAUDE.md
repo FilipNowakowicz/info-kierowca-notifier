@@ -339,8 +339,12 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   reasoning, as `booking.launch.trigger_open_browser()`'s `RESCHEDULE_LOG_FILE` below: a detached, auto-triggered
   run's own `print()`s (which browser binary got picked, any exception inside `try_auto_click()`,
   which target it clicked) were previously unreachable. `main()` reconfigures stdout/stderr to
-  line-buffered on startup so those prints actually land in the file promptly instead of sitting in
-  a full buffer for however long the QR wait takes. `notify_desktop()` (the local best-effort
+  line-buffered on startup so those lines actually land in the file promptly instead of sitting in
+  a full buffer for however long the QR wait takes. The helper writes diagnostics through
+  `auth.diagnostics.log()`, not bare `print()`: the launcher passes `--utf8-output` and `main()`
+  reconfigures both streams with `errors="backslashreplace"`, because a Windows console code page
+  such as CP1251 cannot encode Polish labels like "Zaloguj się" and the resulting
+  `UnicodeEncodeError` used to kill the mObywatel login (#109). `notify_desktop()` (the local best-effort
   desktop toast alongside the ntfy phone push — same function name duplicated in `src/info_kierowca_notifier/notifier.py` as
   `notify()`, for the same circular-import reason as elsewhere in this project) used `notify-send`
   only, which is Linux-only and silently no-ops elsewhere; both now branch to `osascript` on macOS
