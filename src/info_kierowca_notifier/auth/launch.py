@@ -4,11 +4,13 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 
 from info_kierowca_notifier.auth import relogin_control
 from info_kierowca_notifier.auth import session as auto_refresh_session
+from info_kierowca_notifier.auth.diagnostics import open_log
 from info_kierowca_notifier.auth.relogin_backoff import (
     MAX_CONSECUTIVE_AUTOMATIC_FAILURES,
     RetryBackoff,
@@ -184,19 +186,22 @@ def trigger_auto_refresh(logger, config, force=False, notify_phone=True):
         cmd.append("--no-phone-push")
     if automatic:
         cmd.append("--automatic")
+    # The child chooses the encoding of its own standard streams, including
+    # in frozen builds. The redirected file handle carries no encoding.
+    cmd.append("--utf8-output")
     try:
-        ensure_state_dir()
-        # os.open()'s own mode applies before any data is written, matching
-        # notifier.save_json()'s pattern; the explicit chmod after also
-        # backfills a log file created before this fix existed (mode is only
-        # honored by O_CREAT when the file doesn't already exist).
-        fd = os.open(AUTO_REFRESH_LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        os.chmod(AUTO_REFRESH_LOG_FILE, 0o600)
-        with os.fdopen(fd, "a") as logf:
-            logf.write(f"\n--- {datetime.now().isoformat()} launching: {cmd!r} ---\n")
-            logf.flush()
+        with ExitStack() as stack:
+            try:
+                ensure_state_dir()
+                logf = stack.enter_context(open_log(AUTO_REFRESH_LOG_FILE))
+                header = f"\n--- {datetime.now().isoformat()} launching: {cmd!r} ---\n"
+                logf.write(header.encode("utf-8", "backslashreplace"))
+            except OSError as e:
+                logger.warning("outcome=auto_refresh_log_unavailable detail=%a", str(e))
+                logf = None
             subprocess.Popen(
-                cmd, stdout=logf, stderr=subprocess.STDOUT, start_new_session=True
+                cmd, stdout=logf, stderr=subprocess.STDOUT if logf is not None else None,
+                start_new_session=True,
             )
         logger.info("outcome=auto_refresh_launched")
         return TRIGGER_MANUAL_RETRY_LAUNCHED if force else TRIGGER_LAUNCHED

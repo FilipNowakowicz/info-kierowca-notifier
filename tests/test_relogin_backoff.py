@@ -105,6 +105,9 @@ class TriggerAutoRefreshBackoffTests(unittest.TestCase):
         )
         self.log_patch.start()
         self.addCleanup(self.log_patch.stop)
+        state_dir_patch = patch.object(auth_launch, "ensure_state_dir")
+        state_dir_patch.start()
+        self.addCleanup(state_dir_patch.stop)
         self.lock_path = Path(self.directory.name) / "auto-refresh.lock"
         self.lock_patch = patch.object(auth_launch, "AUTO_REFRESH_LOCK", self.lock_path)
         self.lock_patch.start()
@@ -153,6 +156,33 @@ class TriggerAutoRefreshBackoffTests(unittest.TestCase):
             outcome = auth_launch.trigger_auto_refresh(self.logger, {})
         self.assertEqual(outcome, auth_launch.TRIGGER_LAUNCHED)
         self.assertIn("--automatic", popen.call_args.args[0])
+        self.assertIn("--utf8-output", popen.call_args.args[0])
+        self.assertEqual(popen.call_args.kwargs["stderr"], auth_launch.subprocess.STDOUT)
+
+    def test_unavailable_auth_log_does_not_prevent_launch(self):
+        with patch.object(auth_launch.sys, "frozen", True, create=True), patch.object(
+            auth_launch.sys, "executable", "Zażółć.exe"
+        ), patch.object(auth_launch.chrome, "chrome_available", return_value=True), patch.object(
+            auth_launch, "open_log", side_effect=PermissionError("read-only log")
+        ), patch.object(auth_launch.subprocess, "Popen") as popen:
+            outcome = auth_launch.trigger_auto_refresh(self.logger, {}, force=True)
+        self.assertEqual(outcome, auth_launch.TRIGGER_MANUAL_RETRY_LAUNCHED)
+        popen.assert_called_once_with(
+            ["Zażółć.exe", "--internal-auto-refresh", "--utf8-output"],
+            stdout=None, stderr=None, start_new_session=True,
+        )
+        self.logger.warning.assert_called_once()
+
+    def test_frozen_launch_writes_utf8_header(self):
+        with patch.object(auth_launch.sys, "frozen", True, create=True), patch.object(
+            auth_launch.sys, "executable", "Zażółć.exe"
+        ), patch.object(auth_launch.chrome, "chrome_available", return_value=True), patch.object(
+            auth_launch.subprocess, "Popen"
+        ):
+            outcome = auth_launch.trigger_auto_refresh(self.logger, {}, force=True)
+        self.assertEqual(outcome, auth_launch.TRIGGER_MANUAL_RETRY_LAUNCHED)
+        header = (Path(self.directory.name) / "auto-refresh.log").read_text(encoding="utf-8")
+        self.assertIn("'Zażółć.exe', '--internal-auto-refresh', '--utf8-output'", header)
 
     def test_manual_launch_has_explicit_outcome(self):
         process = Mock()

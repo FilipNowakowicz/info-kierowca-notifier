@@ -164,6 +164,33 @@ console.log(JSON.stringify({result: RESULT, clicked}));
         self.assertIn("host='login.gov.pl'", output)
         self.assertNotIn("cookie", output.lower())
 
+    def test_auto_click_diagnostics_survive_redirected_cp1251_stdout(self):
+        self._check_polish_click_diagnostics("cp1251")
+
+    def test_auto_click_diagnostics_preserve_utf8_stdout(self):
+        self._check_polish_click_diagnostics("utf-8")
+
+    def _check_polish_click_diagnostics(self, encoding):
+        polish = "ą, ć, ę, ł, ń, ó, ś, ź, ż"
+        clicked = {
+            "clicked": True, "requested_label": "Zaloguj się", "matched_text": polish,
+            "page_host": "login.gov.pl", "tag": "BUTTON", "element_id": "chooser",
+            "element_class": "tile", "href": "",
+        }
+        buffer = io.BytesIO()
+        with io.TextIOWrapper(buffer, encoding=encoding, errors="strict") as stream:
+            with contextlib.redirect_stdout(stream), patch.object(
+                auto_refresh_session.cdp_client, "evaluate_in_page", return_value=clicked
+            ):
+                result = auto_refresh_session.try_auto_click("127.0.0.1", 9333, target="correct-tab")
+            stream.flush()
+            output = buffer.getvalue().decode(encoding)
+        self.assertEqual(result, clicked)
+        escaped = r"\u0105, \u0107, \u0119, \u0142, \u0144, \xf3, \u015b, \u017a, \u017c"
+        expected = polish if encoding == "utf-8" else escaped
+        self.assertIn(f"matched='{expected}'", output)
+        self.assertIn("host='login.gov.pl'", output)
+
     def test_sensitive_matched_text_is_redacted_before_returning_or_logging(self):
         result = clicking.sanitize_click_diagnostics(
             {
