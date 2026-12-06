@@ -865,6 +865,11 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
         except ValueError as e:
             self._send_json(400, {"ok": False, "error": str(e)})
             return
+        delivery_id = previous.get("notification_delivery_id")
+        if not config_is_complete(previous):
+            delivery_id = secrets.token_hex(16)
+        if delivery_id:
+            config["notification_delivery_id"] = delivery_id
         password = payload.get("pz_password")
         try:
             warning = persist_settings_credentials(previous, config, password)
