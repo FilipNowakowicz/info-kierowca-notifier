@@ -463,6 +463,35 @@ def push_ntfy(logger, topic, title, message, priority="default", tags=None):
     return outcome
 
 
+def _last_alert_signature(dash_status):
+    """Signature of the last slot whose phone alert ntfy accepted.
+
+    Kept apart from "last_push_signature", which only gates
+    trigger_open_browser(): a push that fails (HTTP 503, network error) must
+    stay pending so the next poll retries it, while the browser must still
+    open once. A status.json written before this key existed falls back to
+    "last_push_signature", so an upgrade does not repeat an alert for the
+    slot it already announced. The fallback is stored on first read: once
+    "last_push_signature" moves on, a failed alert must not inherit it.
+    """
+    return dash_status.setdefault("last_alert_signature", dash_status.get("last_push_signature"))
+
+
+def _send_slot_alert(logger, config, hit):
+    """Push the urgent slot alert. True only if ntfy accepted it."""
+    if not config.get("phone_alerts", True) or not config.get("ntfy_topic"):
+        return False
+    body = "{} · {} · {}".format(
+        datetime.fromisoformat(hit["datetime"]).strftime("%a %d %b, %H:%M"),
+        short_word(hit["word"]),
+        _spots_label(hit["places"]),
+    )
+    outcome = push_ntfy(logger, config["ntfy_topic"], "Slot within range!", body, priority="urgent")
+    if outcome.ok:
+        logger.info("outcome=slot_alert_sent detail=%r", hit)
+    return outcome.ok
+
+
 def _handle_auth_expired(logger, dash_status, config, status, stage):
     """Shared response to an auth-failure status in either run_check() stage:
     log it, fire the critical 'session expired' notification, mark the
@@ -1050,30 +1079,24 @@ def run_check(logger, dash_status):
         fastest = fastest_of(hit_dicts)
         urgent = is_urgent(datetime.fromisoformat(fastest["datetime"]), config)
         if urgent:
-            if push_signature(fastest) != dash_status.get("last_push_signature"):
-                if config.get("phone_alerts", True):
-                    push_body = "{} · {} · {}".format(
-                        datetime.fromisoformat(fastest["datetime"]).strftime("%a %d %b, %H:%M"),
-                        short_word(fastest["word"]),
-                        _spots_label(fastest["places"]),
-                    )
-                    push_ntfy(
-                        logger,
-                        config.get("ntfy_topic"),
-                        "Slot within range!",
-                        push_body,
-                        priority="urgent",
-                    )
-                    logger.info("outcome=push_sent detail=%r", fastest)
-                dash_status["last_push_signature"] = push_signature(fastest)
+            signature = push_signature(fastest)
+            if signature != _last_alert_signature(dash_status):
+                # On failure clear the marker rather than keep an older slot:
+                # if that slot returns as the fastest, it is alerted again.
+                sent = _send_slot_alert(logger, config, fastest)
+                dash_status["last_alert_signature"] = signature if sent else None
+            if signature != dash_status.get("last_push_signature"):
+                dash_status["last_push_signature"] = signature
                 booking_launch.trigger_open_browser(logger, config, target_hit=fastest)
         else:
             dash_status["last_push_signature"] = None
+            dash_status["last_alert_signature"] = None
 
         update_status(dash_status, "slot_found", "", hit_dicts, urgent=urgent)
     else:
         logger.info("outcome=no_slot status=%s", status)
         dash_status["last_push_signature"] = None
+        dash_status["last_alert_signature"] = None
         update_status(dash_status, "no_slot", "", hit_dicts)
 
 
