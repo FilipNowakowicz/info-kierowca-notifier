@@ -92,6 +92,25 @@ EXAM_TYPE_CHOICES = ("Theoretical", "Practice")
 DASHBOARD_PAGE = dashboard_server.PAGE.replace("</body>", TOOLBAR_HTML + "</body>")
 
 
+# What the container can't do (docs/DOCKER.md): automatic booking, Profil
+# Zaufany (no keyring), and Quit (the restart policy starts it again).
+SERVICE_MODE_HTML = """<style>
+  #booking-controls, #ikw-quit-btn, .methods, #login-lead { display: none; }
+</style>
+<script>
+  if (typeof setMethod === 'function') setMethod('mobywatel');
+</script>
+"""
+PZ_OPTION = '<option value="profil_zaufany">Profil Zaufany</option>'
+
+
+def for_service_mode(page):
+    """Hide controls that do nothing in the container. No-op elsewhere."""
+    if not SERVICE_MODE:
+        return page
+    return page.replace(PZ_OPTION, "").replace("</body>", SERVICE_MODE_HTML + "</body>")
+
+
 def already_running():
     """True if something is already answering our status endpoint on PORT."""
     try:
@@ -515,6 +534,8 @@ def build_pkk_prefill():
 
 
 def render_wizard(existing_config=None, pkk_profiles=None):
+    if SERVICE_MODE and existing_config:
+        existing_config = {**existing_config, "login_method": "mobywatel"}
     centers_json = json.dumps(WORD_CENTERS, ensure_ascii=False).replace("</", "<\\/")
     page = WIZARD_PAGE.replace("__CENTERS_JSON__", centers_json)
     page = page.replace("__CENTER_COUNT__", str(len(WORD_CENTERS)))
@@ -535,10 +556,7 @@ def render_wizard(existing_config=None, pkk_profiles=None):
         if existing_config else "null"
     )
     page = page.replace("__EXISTING_CONFIG_JSON__", existing_json)
-    if SERVICE_MODE:
-        # booking_launch ignores these settings in the container; don't offer them.
-        page = page.replace("</head>", "<style>#booking-controls{display:none}</style></head>")
-    return page.encode("utf-8")
+    return for_service_mode(page).encode("utf-8")
 
 
 class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandler):
@@ -594,12 +612,12 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
         if self.path in ("/", "/index.html"):
             config = self._load_config_or_empty()
             if config_is_complete(config):
-                self._send(200, DASHBOARD_PAGE)
+                self._send(200, for_service_mode(DASHBOARD_PAGE))
             elif not notifier.SESSION_FILE.exists():
                 # First run, not logged in yet: get the QR login out of the
                 # way first so the wizard that follows can prefill the PKK
                 # number/category instead of asking for them blind.
-                self._send(200, LOGIN_PAGE)
+                self._send(200, for_service_mode(LOGIN_PAGE))
             else:
                 self._send(200, render_wizard(pkk_profiles=build_pkk_prefill()))
         elif self.path == "/setup":

@@ -315,7 +315,7 @@ LOGIN_PAGE = """<!doctype html>
 <body>
 <div id="card">
   <h1>Connect your account</h1>
-  <p class="lead">Choose how the notifier should authenticate. Profil Zaufany can recover expired sessions automatically after setup.</p>
+  <p class="lead" id="login-lead">Choose how the notifier should authenticate. Profil Zaufany can recover expired sessions automatically after setup.</p>
   <div class="methods"><button id="method-pz" class="on">Profil Zaufany</button><button id="method-mobywatel">mObywatel</button></div>
   <div id="pz-fields" style="display:block">
     <label for="pz-username">Profil Zaufany email address</label>

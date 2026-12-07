@@ -79,3 +79,23 @@ jobs:
           )
           assert info_kierowca_notifier.__version__ in result.stdout, result.stdout
           PY
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --build --wait --wait-timeout 120
+      - name: Chromium starts with its sandbox
+        run: docker compose exec -T notifier sh -c 'timeout 30 chromium --headless=new --user-data-dir=/tmp/sandbox-check --dump-dom about:blank >/dev/null'
+      - name: The dashboard answers its own address only
+        run: |
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/)" = 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: example.com' http://127.0.0.1:8787/)" = 403
+      - name: The container comes back after hard kills
+        run: |
+          for attempt in 1 2 3 4 5; do
+            docker compose kill -s KILL
+            docker compose up -d --wait --wait-timeout 60
+          done
+      - if: failure()
+        run: docker compose logs

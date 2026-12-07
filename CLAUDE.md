@@ -155,6 +155,12 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   `docs/DOCKER.md`) adds exact extra `Host` names and their own http/https origins, nothing else.
   Where the server listens is separate: `app.BIND_HOST` is `0.0.0.0` only in the container's
   `SERVICE_MODE`, which `compose.yaml` publishes on the host's loopback.
+- `Dockerfile`, `compose.yaml`, `docker/` — the container for always-on servers (`docs/DOCKER.md`):
+  the same app plus Xvfb, x11vnc and noVNC for the mObywatel login. `paths.SERVICE_MODE`
+  (`INFO_KIEROWCA_SERVICE=1`, set by the image) turns off what can't work there: automatic booking,
+  Profil Zaufany, Quit, `systemd-run`. `docker/entrypoint.sh` deletes leftover PID lock files
+  (Xvfb, relogin, Chromium) on start: a hard kill skips its cleanup, PIDs repeat in the next
+  container, and Xvfb then refused to start on every restart. The `docker` CI job covers that.
 - `tools/pull_session_cookies.py` — pulls session cookies from a running Chrome via remote-debugging
   port; writes them into `session.json`. Manual: you launch Chrome and log in first.
 - `src/info_kierowca_notifier/auth/session.py` — launches Chrome (via `find_chrome()`: `CHROME_CANDIDATES` PATH names

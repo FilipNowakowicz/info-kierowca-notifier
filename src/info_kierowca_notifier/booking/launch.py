@@ -137,7 +137,10 @@ def trigger_open_browser(logger, config, auto_click=True, target_hit=None):
     is fragile rather than useful; if one's already open that's already the
     outcome a caller wants.
     """
-    if (SERVICE_MODE and auto_click) or not config.get("auto_open_browser", True):
+    # The container never starts the automatic flow, and its Settings hide the
+    # auto_open_browser toggle, so there that value must not block the button.
+    disabled = auto_click if SERVICE_MODE else not config.get("auto_open_browser", True)
+    if disabled:
         return TRIGGER_DISABLED
     if not chrome.chrome_available():
         logger.info("outcome=open_browser_no_browser detail=no_chromium_found")

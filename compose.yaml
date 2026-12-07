@@ -3,8 +3,6 @@ services:
   notifier:
     build: .
     image: info-kierowca-notifier:local
-    # Chromium recognises its own profile lock by hostname after recreation.
-    hostname: notifier
     init: true
     restart: unless-stopped
     stop_grace_period: 30s
@@ -14,6 +12,9 @@ services:
       # Docker's default seccomp profile plus what Chromium's sandbox needs.
       - seccomp:./docker/seccomp.json
     shm_size: 256m
+    logging:
+      driver: json-file
+      options: {max-size: 5m, max-file: "3"}
     environment:
       # Extra Host names the dashboard accepts, e.g. a VPN name. Empty: loopback only.
       INFO_KIEROWCA_ALLOWED_HOSTS: ${INFO_KIEROWCA_ALLOWED_HOSTS:-}

@@ -5,6 +5,7 @@ set -euo pipefail
 umask 077
 
 config_dir=$HOME/.config/info-kierowca-notifier
+state_dir=$HOME/.local/state/info-kierowca-notifier
 
 # One notifier per configuration volume. The descriptor stays open for the
 # life of this script, so the lock is released when the container stops.
@@ -14,6 +15,15 @@ if ! flock -n 9; then
     exit 1
 fi
 
+# A hard stop (power loss, OOM, docker kill) skips cleanup() below and leaves
+# lock files naming PIDs, which are soon reused in a new container. Xvfb would
+# refuse to start, and the app could take a dead login for a live one. The lock
+# above means nothing else is running, so all of them are stale.
+work=/tmp/notifier
+rm -rf -- "$work" /tmp/.X99-lock /tmp/.X11-unix/X99 \
+    "$state_dir/auto-refresh.lock" "$state_dir"/chrome-*-profile/Singleton*
+mkdir "$work"
+
 # The viewer shows a browser that may be logged in, so it gets a password
 # even though it is only published on the host's loopback interface.
 vnc_password_file=$config_dir/vnc-password
@@ -21,7 +31,6 @@ if [[ ! -s $vnc_password_file ]]; then
     head -c 6 /dev/urandom | base64 | tr '+/' '-_' >"$vnc_password_file"
 fi
 
-work=$(mktemp -d)
 app_pid=
 cleanup() {
     trap '' TERM INT
