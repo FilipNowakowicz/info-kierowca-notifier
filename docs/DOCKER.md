@@ -71,13 +71,16 @@ a logged-in government session. Use one of these:
 **SSH tunnel.** From a computer:
 
 ```sh
-ssh -N -L 8787:127.0.0.1:8787 -L 6080:127.0.0.1:6080 user@server
+ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 -L 127.0.0.1:6080:127.0.0.1:6080 user@server
 ```
 
 Then use the URLs above. On a phone, an SSH app with port forwarding works the
 same way while it stays open.
 
-**VPN or private reverse proxy**, for example Tailscale Serve on the host:
+**VPN or private reverse proxy.** First limit who can reach the server: the
+dashboard has no login, and by default every member of a tailnet can open what
+you serve on it. With Tailscale, set an access policy that allows only you, and
+use Serve, never Funnel. Then, on the host:
 
 ```sh
 sudo tailscale serve --bg http://127.0.0.1:8787
@@ -94,9 +97,7 @@ INFO_KIEROWCA_ALLOWED_HOSTS=server.example-tailnet.ts.net
 
 Then run `docker compose up -d --wait`. Entries are comma-separated and written exactly as the browser sends
 them: `name` or `name:port`, with no scheme and no wildcards. The setting is empty
-by default. It does not change where anything listens. Keep the proxy private
-(with Tailscale: Serve, not Funnel, and a tailnet policy that limits access to
-you). The proxy must forward WebSockets for the viewer.
+by default. It does not change where anything listens. The proxy must forward WebSockets for the viewer.
 
 ## Operation
 
@@ -148,7 +149,7 @@ browser profile. Both survive `docker compose down`. `docker compose down
   ```
 - **403 "This app only accepts requests addressed to..."** The browser used a
   name that is not in `INFO_KIEROWCA_ALLOWED_HOSTS`.
-- **"Another notifier already uses this configuration volume."** A second
+- **"Another notifier already uses this configuration or state volume."** A second
   container was started on the same volume. Stop it.
 - **Port already in use.** Something on the host already listens on 8787 or
   6080, for example the desktop app. Stop it first.

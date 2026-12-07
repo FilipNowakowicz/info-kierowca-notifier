@@ -452,7 +452,9 @@ def is_urgent(fastest_dt, config):
 
 
 def update_status(status, outcome, message="", current_hits=None, urgent=False):
-    status["last_check"] = datetime.now().isoformat()
+    # With its UTC offset, like the other dashboard times below: the browser
+    # may be in another time zone than the server.
+    status["last_check"] = datetime.now().astimezone().isoformat()
     status["outcome"] = outcome
     status["message"] = message
     status["urgent"] = urgent
@@ -824,7 +826,7 @@ def run_check(logger, dash_status):
     # just clutter - same reasoning as the two login_method-gated
     # notifications above/below this function.
     dash_status["session_expires_estimate"] = (
-        datetime.fromtimestamp(captured_at + SESSION_ESTIMATED_LIFETIME_SECONDS).isoformat()
+        datetime.fromtimestamp(captured_at + SESSION_ESTIMATED_LIFETIME_SECONDS).astimezone().isoformat()
         if captured_at and config.get("login_method", "mobywatel") != "profil_zaufany"
         else None
     )
@@ -1318,7 +1320,7 @@ def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
 
                 dash_status["next_check_at"] = datetime.fromtimestamp(
                     rate_limit_until
-                ).isoformat()
+                ).astimezone().isoformat()
                 publish_schedule(logger, dash_status)
 
                 wake_event.clear()
@@ -1411,7 +1413,7 @@ def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
             # pre-pause deadline after Resume.
             dash_status["next_check_at"] = datetime.fromtimestamp(
                 time.time() + remaining
-            ).isoformat()
+            ).astimezone().isoformat()
             publish_schedule(logger, dash_status)
 
             wake_event.clear()

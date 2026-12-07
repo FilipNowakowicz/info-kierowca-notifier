@@ -87,6 +87,10 @@ jobs:
       - run: docker compose up -d --build --wait --wait-timeout 120
       - name: Chromium starts with its sandbox
         run: docker compose exec -T notifier sh -c 'timeout 30 chromium --headless=new --user-data-dir=/tmp/sandbox-check --dump-dom about:blank >/dev/null'
+      - name: Ports are published on loopback only
+        run: |
+          test "$(docker compose port notifier 8787)" = 127.0.0.1:8787
+          test "$(docker compose port notifier 6080)" = 127.0.0.1:6080
       - name: The dashboard answers its own address only
         run: |
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/)" = 200
