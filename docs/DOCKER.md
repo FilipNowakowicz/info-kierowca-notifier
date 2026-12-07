@@ -11,14 +11,17 @@ What it does not do:
   get a push (if alerts are on) and log in again through the login screen viewer.
   Monitoring is paused until then.
 - Automatic reservation is off in the container. The Settings toggles for it are
-  hidden, and existing `auto_select_slot`/`auto_confirm_reschedule` values are
-  ignored. **Open browser** still opens a logged-in browser on the login screen.
+  hidden, and existing `auto_open_browser`, `auto_select_slot` and
+  `auto_confirm_reschedule` values are ignored. **Open browser** still opens a logged-in browser on the login screen.
 - Profil Zaufany automatic login needs a secure keyring and a paired Google
-  Messages profile, which the image does not provide. Use mObywatel. Never put
+  Messages profile, which the image does not provide, so only mObywatel is
+  offered. Never put
   passwords or one-time codes in environment variables or Compose files.
 
-Requirements: Docker Engine with the Compose plugin (`docker compose`), on a host
-whose security policy lets Chromium create its sandbox namespaces (see
+Requirements: Docker Engine 28 or newer with the Compose plugin (`docker compose`).
+Older engines let other machines on the same local network reach ports published
+on `127.0.0.1`, and the dashboard has no login of its own. The host needs a
+security policy that lets Chromium create its sandbox namespaces (see
 [Troubleshooting](#troubleshooting)). Run one container per Info-Kierowca account.
 
 ## Start
@@ -46,7 +49,7 @@ docker compose exec notifier cat /home/notifier/.config/info-kierowca-notifier/v
 
 ## First login and renewal
 
-1. Open the dashboard and choose **mObywatel**, then **Log in with mObywatel**.
+1. Open the dashboard and choose **Log in with mObywatel**.
 2. Open the viewer. The app has opened the official login page there.
 3. Complete the login with the mObywatel app. The app saves the session as soon
    as the login finishes, and the dashboard moves on to setup.
@@ -102,9 +105,20 @@ docker compose logs --tail=80 notifier                 # container output
 docker compose exec notifier tail -n 60 /home/notifier/.local/state/info-kierowca-notifier/notifier.log
 docker compose exec notifier tail -n 60 /home/notifier/.local/state/info-kierowca-notifier/auto-refresh.log
 docker compose restart                                 # restart
-git pull && docker compose up -d --build --wait        # update
 docker compose down                                    # stop and remove the container, keep data
 ```
+
+To update the app, Chromium and the system packages:
+
+```sh
+git pull
+docker compose build --pull --no-cache
+docker compose up -d --wait
+```
+
+Do this regularly, even when the app has no new release. A plain
+`up --build` reuses the cached package layer, so the browser you log in with
+would stay at the version from the first build.
 
 The container restarts after a crash and after the Docker service restarts,
 unless you stopped it yourself. The health check reads the local status only. It
