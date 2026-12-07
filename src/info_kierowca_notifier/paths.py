@@ -15,7 +15,7 @@ can sit at the bottom of the import graph and be safely imported everywhere.
 import os
 from pathlib import Path
 
-__version__ = "2.5.1"
+__version__ = "2.6.0"
 
 # Set by the Docker image (see docs/DOCKER.md): no desktop browser to open, and
 # no automatic reservation browser launches.

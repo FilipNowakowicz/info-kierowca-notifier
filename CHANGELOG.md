@@ -5,6 +5,20 @@ All notable changes to **Info Kierowca Notifier** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
+## [2.6.0] - 2026-12-07
+Docker support for always-on Linux servers. Thanks @tutuu9 for proposing and building it (#115, #118).
+
+### Added
+- Docker Compose setup for running the app on a server without a desktop. The mObywatel QR code is shown through a password-protected browser viewer. Profil Zaufany login and automatic booking are not available in the container. See `docs/DOCKER.md` (#118).
+- Optional `INFO_KIEROWCA_ALLOWED_HOSTS` setting for opening the dashboard through a private host name. It is empty by default, so only localhost is accepted (#118).
+
+### Changed
+- The dashboard, login and Settings pages fit phone screens, and the toolbar is always visible on touch devices (#118).
+- CI now builds the Docker image and checks startup, the Chromium sandbox, port exposure and recovery after hard kills (#118).
+
+### Fixed
+- The dashboard's countdowns are correct when it is viewed from a different time zone than the app runs in (#118).
+
 ## [2.5.1] - 2026-12-06
 Bug fixes, mostly for Windows and for notifications. Thanks @tutuu9 for the reports and fixes in #108 and #110.
 
