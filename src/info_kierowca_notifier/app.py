@@ -111,6 +111,26 @@ def for_service_mode(page):
     return page.replace(PZ_OPTION, "").replace("</body>", SERVICE_MODE_HTML + "</body>")
 
 
+def supported_login_methods():
+    return ("mobywatel",) if SERVICE_MODE else ("mobywatel", "profil_zaufany")
+
+
+def drop_unsupported_login_method(logger):
+    """Switch a Profil Zaufany config copied into the container to mObywatel.
+
+    The poller and the login helper read login_method from config.json, so
+    without this every renewal would fail on the missing keyring and never
+    show a QR code.
+    """
+    if not notifier.CONFIG_FILE.exists():
+        return
+    config = notifier.load_json(notifier.CONFIG_FILE)
+    if config.get("login_method", "mobywatel") not in supported_login_methods():
+        config["login_method"] = "mobywatel"
+        notifier.save_json(notifier.CONFIG_FILE, config)
+        logger.info("outcome=login_method_changed detail=mobywatel_only_in_container")
+
+
 def already_running():
     """True if something is already answering our status endpoint on PORT."""
     try:
@@ -373,7 +393,7 @@ def build_config(payload):
         multi_search_start_date = search_start
 
     login_method = payload.get("login_method", "mobywatel")
-    if login_method not in ("mobywatel", "profil_zaufany"):
+    if login_method not in supported_login_methods():
         raise ValueError("Choose a supported authentication method")
     pz_username = (payload.get("pz_username") or "").strip()
     if login_method == "profil_zaufany" and not pz_username:
@@ -534,8 +554,6 @@ def build_pkk_prefill():
 
 
 def render_wizard(existing_config=None, pkk_profiles=None):
-    if SERVICE_MODE and existing_config:
-        existing_config = {**existing_config, "login_method": "mobywatel"}
     centers_json = json.dumps(WORD_CENTERS, ensure_ascii=False).replace("</", "<\\/")
     page = WIZARD_PAGE.replace("__CENTERS_JSON__", centers_json)
     page = page.replace("__CENTER_COUNT__", str(len(WORD_CENTERS)))
@@ -853,7 +871,7 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
         if payload is None:
             return
         method = payload.get("login_method", "mobywatel")
-        if method not in ("mobywatel", "profil_zaufany"):
+        if method not in supported_login_methods():
             self._send_json(400, {"ok": False, "error": "Unsupported authentication method."})
             return
         config = self._load_config_or_empty()
@@ -1053,6 +1071,8 @@ def main():
         return
 
     logger = notifier.setup_logger()
+    if SERVICE_MODE:
+        drop_unsupported_login_method(logger)
     dash_status = notifier.load_status()
     AppHandler.logger = logger
     AppHandler.dash_status = dash_status

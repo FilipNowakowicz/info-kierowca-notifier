@@ -7,11 +7,11 @@ umask 077
 config_dir=$HOME/.config/info-kierowca-notifier
 state_dir=$HOME/.local/state/info-kierowca-notifier
 
-# One notifier per configuration volume. The descriptor stays open for the
-# life of this script, so the lock is released when the container stops.
-exec 9>"$config_dir/.instance.lock"
-if ! flock -n 9; then
-    echo "Another notifier already uses this configuration volume." >&2
+# One notifier per volume. The descriptors stay open for the life of this
+# script, so the locks are released when the container stops.
+exec 8>"$state_dir/.instance.lock" 9>"$config_dir/.instance.lock"
+if ! flock -n 8 || ! flock -n 9; then
+    echo "Another notifier already uses this configuration or state volume." >&2
     exit 1
 fi
 
@@ -31,20 +31,17 @@ if [[ ! -s $vnc_password_file ]]; then
     head -c 6 /dev/urandom | base64 | tr '+/' '-_' >"$vnc_password_file"
 fi
 
-app_pid=
 cleanup() {
     trap '' TERM INT
-    if [[ -n $app_pid ]]; then
-        kill -TERM "$app_pid" 2>/dev/null || true
-        wait "$app_pid" 2>/dev/null || true
-    fi
-    # Also stops the login helper and Chromium, which the app starts detached.
+    # Includes the login helper and Chromium, which the app starts detached.
     # Everything here runs as one user in the container's own PID namespace.
     kill -TERM -1 2>/dev/null || true
     for ((i = 0; i < 80; i++)); do
         kill -0 -1 2>/dev/null || break
         sleep 0.1
     done
+    # Exiting is what lets the restart policy recover, so never wait longer.
+    kill -KILL -1 2>/dev/null || true
     rm -rf -- "$work"
 }
 trap cleanup EXIT
