@@ -46,6 +46,22 @@ def unlink(path, attempts=REPLACE_ATTEMPTS, sleeper=time.sleep):
     _retry_sharing_violation(lambda: path.unlink(missing_ok=True), attempts, sleeper)
 
 
+def make_private_dir(path):
+    """Create `path` (and parents) owner-only, tightening it if it already exists.
+
+    mkdir's ``mode`` is ignored when the directory exists, hence the chmod —
+    but only on POSIX. On Windows chmod cannot restrict access at all (it only
+    toggles the read-only attribute) and it needs FILE_WRITE_ATTRIBUTES on the
+    directory, which the user lacks when it was created elevated or is owned
+    by another account: there it raised PermissionError (WinError 5) and the
+    app crashed on startup.
+    """
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name == "posix":
+        path.chmod(0o700)
+    return path
+
+
 def write_private_text(path, text):
     """Atomically publish `text` at `path`, owner-only from the first byte.
 

@@ -75,17 +75,25 @@ def ensure_config_dir():
     explicit chmod also backfills a directory created before this existed,
     when every caller's plain ``mkdir(parents=True, exist_ok=True)`` left it
     at the umask default (typically 0755).
+
+    POSIX only, as in fileio.make_private_dir() (not imported: this module
+    imports nothing from the project): on Windows chmod restricts nothing and
+    raises PermissionError when the user lacks FILE_WRITE_ATTRIBUTES on the
+    directory, which crashed the app on startup.
     """
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    CONFIG_DIR.chmod(0o700)
-    return CONFIG_DIR
+    return _make_private_dir(CONFIG_DIR)
 
 
 def ensure_state_dir():
     """Same as ensure_config_dir(), for STATE_DIR (status.json, logs, locks)."""
-    STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    STATE_DIR.chmod(0o700)
-    return STATE_DIR
+    return _make_private_dir(STATE_DIR)
+
+
+def _make_private_dir(path):
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name == "posix":
+        path.chmod(0o700)
+    return path
 
 
 def empty_status():

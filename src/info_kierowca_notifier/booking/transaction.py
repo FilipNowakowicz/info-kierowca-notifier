@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import urlsplit, urlunsplit
 
+from info_kierowca_notifier import fileio
 from info_kierowca_notifier.browser import cdp as cdp_client
 from info_kierowca_notifier.paths import RESCHEDULE_DIAGNOSTICS_DIR
 
@@ -408,8 +409,7 @@ class DiagnosticRecorder:
         self.data["states"].append({"state": name, "at": datetime.now().astimezone().isoformat(timespec="seconds"), **sanitize(details)})
 
     def save(self):
-        RESCHEDULE_DIAGNOSTICS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if os.name == "posix": RESCHEDULE_DIAGNOSTICS_DIR.chmod(0o700)
+        fileio.make_private_dir(RESCHEDULE_DIAGNOSTICS_DIR)
         stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
         path = RESCHEDULE_DIAGNOSTICS_DIR / f"{stamp}-{self.transaction_id}.json"
         payload = json.dumps(sanitize(self.data), indent=2, ensure_ascii=False)

@@ -554,8 +554,7 @@ def write_session_file(cookies):
     data is written, and os.rename (Path.replace) carries that mode onto
     SESSION_FILE when it lands, so no separate chmod is needed afterward.
     """
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    CONFIG_DIR.chmod(0o700)
+    fileio.make_private_dir(CONFIG_DIR)
     with fileio.exclusive(SESSION_FILE):  # see notifier.save_refreshed_session()
         fileio.write_private_text(
             SESSION_FILE, json.dumps({"cookies": cookies, "captured_at": time.time()}, indent=2)

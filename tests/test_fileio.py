@@ -4,7 +4,53 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from info_kierowca_notifier import fileio, notifier
+from info_kierowca_notifier import fileio, notifier, paths
+
+
+class PrivateDirTests(unittest.TestCase):
+    # Windows: chmod on a directory needs FILE_WRITE_ATTRIBUTES, which the user
+    # lacks when it was created elevated or by another account (WinError 5).
+    def _make(self, make, os_module, os_name):
+        denied = Mock(side_effect=PermissionError(13, "Access is denied"))
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "state" / "info-kierowca-notifier"
+            with patch.object(os_module, "name", os_name), patch.object(Path, "chmod", denied):
+                result = make(target)
+            self.assertTrue(target.is_dir())
+        return result, target, denied
+
+    def test_windows_skips_the_chmod_that_could_be_denied(self):
+        for make, os_module in (
+            (fileio.make_private_dir, fileio.os),
+            (paths._make_private_dir, paths.os),
+        ):
+            with self.subTest(make=make.__qualname__):
+                result, target, denied = self._make(make, os_module, "nt")
+                self.assertEqual(result, target)
+                denied.assert_not_called()
+
+    def test_posix_still_tightens_an_existing_directory(self):
+        for make, os_module in (
+            (fileio.make_private_dir, fileio.os),
+            (paths._make_private_dir, paths.os),
+        ):
+            with self.subTest(make=make.__qualname__):
+                chmod = Mock()
+                with tempfile.TemporaryDirectory() as directory:
+                    target = Path(directory)
+                    with patch.object(os_module, "name", "posix"), patch.object(Path, "chmod", chmod):
+                        make(target)
+                chmod.assert_called_once_with(0o700)
+
+    def test_ensure_state_dir_survives_a_denied_chmod_on_windows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / ".local" / "state" / "info-kierowca-notifier"
+            denied = Mock(side_effect=PermissionError(13, "Access is denied"))
+            with patch.object(paths, "STATE_DIR", state), patch.object(paths.os, "name", "nt"), \
+                 patch.object(Path, "chmod", denied):
+                self.assertEqual(paths.ensure_state_dir(), state)
+            self.assertTrue(state.is_dir())
+            denied.assert_not_called()
 
 
 class ReplaceTests(unittest.TestCase):
