@@ -39,9 +39,7 @@ class ReloginOwner:
 def _atomic_write(path, payload):
     # mkstemp() below already creates its temp file at a fixed 0600
     # regardless of umask, but the directory itself (STATE_DIR in every
-    # real caller) still needs tightening the same way paths.ensure_state_dir()
-    # does elsewhere — mode= only applies at creation time, so the explicit
-    # chmod also backfills a directory that predates this fix.
+    # real caller) still needs tightening.
     fileio.make_private_dir(path.parent)
     descriptor, temporary_name = tempfile.mkstemp(
         dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"

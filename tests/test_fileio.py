@@ -29,6 +29,19 @@ class PrivateDirTests(unittest.TestCase):
                 self.assertEqual(result, target)
                 denied.assert_not_called()
 
+    def test_windows_does_not_pass_a_mode_to_mkdir(self):
+        # Since CPython 3.11.10/3.12.4, mode=0o700 replaces the inherited ACL
+        # and can lock the user out of a directory first created elevated.
+        for make, os_module in (
+            (fileio.make_private_dir, fileio.os),
+            (paths._make_private_dir, paths.os),
+        ):
+            with self.subTest(make=make.__qualname__):
+                target = Path("state")
+                with patch.object(os_module, "name", "nt"), patch.object(Path, "mkdir") as mkdir:
+                    make(target)
+                mkdir.assert_called_once_with(parents=True, exist_ok=True)
+
     def test_posix_still_tightens_an_existing_directory(self):
         for make, os_module in (
             (fileio.make_private_dir, fileio.os),
