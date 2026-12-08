@@ -74,9 +74,6 @@ class RetryBackoff:
             return None
 
     def _save(self, state):
-        # See relogin_control._atomic_write()'s comment: mode= only applies
-        # at creation, so the explicit chmod also backfills a directory
-        # (STATE_DIR in every real caller) that predates this fix.
         fileio.make_private_dir(self.path.parent)
         fileio.write_private_text(self.path, json.dumps(state, sort_keys=True))
 

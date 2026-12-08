@@ -76,10 +76,9 @@ def ensure_config_dir():
     when every caller's plain ``mkdir(parents=True, exist_ok=True)`` left it
     at the umask default (typically 0755).
 
-    POSIX only, as in fileio.make_private_dir() (not imported: this module
-    imports nothing from the project): on Windows chmod restricts nothing and
-    raises PermissionError when the user lacks FILE_WRITE_ATTRIBUTES on the
-    directory, which crashed the app on startup.
+    Windows gets neither the mode nor the chmod: see
+    fileio.make_private_dir(), which _make_private_dir() below repeats because
+    this module imports nothing from the project.
     """
     return _make_private_dir(CONFIG_DIR)
 
@@ -90,9 +89,11 @@ def ensure_state_dir():
 
 
 def _make_private_dir(path):
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
     if os.name == "posix":
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
         path.chmod(0o700)
+    else:
+        path.mkdir(parents=True, exist_ok=True)
     return path
 
 

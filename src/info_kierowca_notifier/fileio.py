@@ -49,16 +49,21 @@ def unlink(path, attempts=REPLACE_ATTEMPTS, sleeper=time.sleep):
 def make_private_dir(path):
     """Create `path` (and parents) owner-only, tightening it if it already exists.
 
-    mkdir's ``mode`` is ignored when the directory exists, hence the chmod —
-    but only on POSIX. On Windows chmod cannot restrict access at all (it only
-    toggles the read-only attribute) and it needs FILE_WRITE_ATTRIBUTES on the
-    directory, which the user lacks when it was created elevated or is owned
-    by another account: there it raised PermissionError (WinError 5) and the
-    app crashed on startup.
+    mkdir's ``mode`` is ignored when the directory exists, hence the chmod.
+
+    Windows gets neither, and relies on the ACL inherited from the user's
+    profile. chmod there only toggles the read-only attribute, and raises
+    PermissionError (WinError 5) without FILE_WRITE_ATTRIBUTES, which crashed
+    the app on startup. mode=0o700 is worse: since CPython 3.11.10/3.12.4 it
+    sets an ACL of SYSTEM, Administrators and the owner only, so a directory
+    first created "as administrator" can be closed to the same user's normal
+    runs.
     """
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
     if os.name == "posix":
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
         path.chmod(0o700)
+    else:
+        path.mkdir(parents=True, exist_ok=True)
     return path
 
 
@@ -122,7 +127,7 @@ def exclusive(path, timeout=GUARD_TIMEOUT_SECONDS, clock=time.monotonic, sleeper
     Raises TimeoutError (an OSError) if it cannot be had within `timeout`.
     """
     guard = guard_path(path)
-    guard.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    make_private_dir(guard.parent)
     descriptor = os.open(guard, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         deadline = clock() + timeout
