@@ -6,6 +6,7 @@ Serves one HTML page plus the notifier's status.json. Binds to
 """
 import http.server
 import json
+import os
 import socketserver
 
 from info_kierowca_notifier.web import guard
@@ -443,7 +444,10 @@ class Handler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandler):
 
 
 class Server(socketserver.TCPServer):
-    allow_reuse_address = True
+    # On POSIX this only skips the TIME_WAIT delay after a restart. On Windows
+    # it lets a second process bind a port that is already in use, so two
+    # copies of the app could run and search at once.
+    allow_reuse_address = os.name != "nt"
 
 
 def main():

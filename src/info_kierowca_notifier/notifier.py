@@ -197,6 +197,17 @@ def load_json(path):
         return json.load(f)
 
 
+def load_object(path):
+    """The JSON object in `path`, or None if it is missing or damaged (cut
+    short by a power loss, mistyped by hand). Any other OSError is raised: a
+    file that is only briefly locked must not be taken for a lost one."""
+    try:
+        data = load_json(path)
+    except (FileNotFoundError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def save_json(path, data):
     """Atomically write `data` to `path` at 0600 from the moment it exists —
     no window where it's readable by other users.
@@ -224,6 +235,9 @@ def save_json(path, data):
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
+            # Without this a power loss can leave the renamed file empty.
+            f.flush()
+            os.fsync(f.fileno())
         fileio.replace(tmp, path)
     except Exception:
         tmp.unlink(missing_ok=True)
@@ -231,12 +245,10 @@ def save_json(path, data):
 
 
 def load_status():
-    if STATUS_FILE.exists():
-        try:
-            return load_json(STATUS_FILE)
-        except Exception:
-            pass
-    return empty_status()
+    try:
+        return load_object(STATUS_FILE) or empty_status()
+    except OSError:
+        return empty_status()
 
 
 def save_status(status):
@@ -779,12 +791,11 @@ def run_check(logger, dash_status):
     # first-run setup and right after the app module's Reset account, where the poll
     # thread keeps ticking while the user sits on the login screen — notifying
     # meant a critical popup every INTERVAL seconds. The dashboard already
-    # shows it. Caught rather than exists()-checked because Reset account can
+    # shows it. Read rather than exists()-checked because Reset account can
     # unlink the file from an HTTP thread between the check and the read.
-    try:
-        config = load_json(CONFIG_FILE)
-    except FileNotFoundError:
-        logger.info("outcome=setup_incomplete detail=missing_config")
+    config = load_object(CONFIG_FILE)
+    if config is None:
+        logger.info("outcome=setup_incomplete detail=missing_or_damaged_config")
         update_status(dash_status, "setup_incomplete", "Waiting for setup to be completed")
         return
 
@@ -796,7 +807,10 @@ def run_check(logger, dash_status):
     # the moment RetryBackoff.record_success() does (any successful login).
     dash_status["relogin_manual_required"] = auth_launch.automatic_relogin_paused(config)
 
-    if not SESSION_FILE.exists():
+    # A damaged file holds no session either: log in again rather than fail on
+    # it every poll.
+    session = load_object(SESSION_FILE)
+    if session is None:
         logger.info("outcome=auth_missing")
         dash_status["session_expires_estimate"] = None
         if config.get("login_method", "mobywatel") != "profil_zaufany":
@@ -816,7 +830,6 @@ def run_check(logger, dash_status):
         logger.info("outcome=setup_incomplete detail=booking_config_incomplete")
         update_status(dash_status, "setup_incomplete", "Waiting for setup to be completed")
         return
-    session = load_json(SESSION_FILE)
     captured_at = session.get("captured_at")
     # Only mObywatel needs this on the dashboard: that session ends in a
     # manual QR rescan, so a countdown is a genuine heads-up. PZ relogs
