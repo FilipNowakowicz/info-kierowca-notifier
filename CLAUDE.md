@@ -653,6 +653,14 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   `src/info_kierowca_notifier/paths.py`'s `CONFIG_DIR`/`STATE_DIR` with the source/systemd path so switching between "ran the
   binary" and "ran from source" never loses config/session/history. Detects an already-running
   instance on the dashboard port and just opens a browser tab at it instead of binding twice.
+  - Startup must work or say why not (#122). `check_storage()` really creates and deletes a file in
+    both directories before the logger opens, and `fail_startup()` reports the reason: a message box
+    on Windows without a console, where `notifier.notify()` does nothing. The port is bound before
+    the poll thread starts, so a second copy never searches; `allow_reuse_address` is off on Windows,
+    where it would let two copies share the port. Create private directories with
+    `fileio.make_private_dir()`, never `mkdir(mode=0o700)` + `chmod`: on Windows the first can lock
+    the user out and the second can be denied. Read JSON state with `notifier.load_object()` where a
+    damaged file should count as a missing one.
   - `POST /test-push` sends a one-off ntfy message so the user can confirm their topic works;
     `POST /reset-account` deletes `config.json`+`session.json` and drops back to first-run (the
     poll thread keeps running through it, which is why the missing-config path is the silent

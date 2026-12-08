@@ -36,7 +36,7 @@ from info_kierowca_notifier.auth import launch as auth_launch
 from info_kierowca_notifier.booking import launch as booking_launch
 from info_kierowca_notifier.booking import reservation as open_logged_in_browser
 from info_kierowca_notifier import tls_transport
-from info_kierowca_notifier.paths import CATEGORIES_FILE, SERVICE_MODE, WORD_CENTERS_FILE
+from info_kierowca_notifier.paths import CATEGORIES_FILE, CONFIG_DIR, SERVICE_MODE, STATE_DIR, WORD_CENTERS_FILE
 from info_kierowca_notifier.web.templates import LOGIN_PAGE, TOOLBAR_HTML, WIZARD_PAGE
 
 HOST = dashboard_server.HOST
@@ -122,9 +122,9 @@ def drop_unsupported_login_method(logger):
     without this every renewal would fail on the missing keyring and never
     show a QR code.
     """
-    if not notifier.CONFIG_FILE.exists():
+    config = notifier.load_object(notifier.CONFIG_FILE)
+    if config is None:
         return
-    config = notifier.load_json(notifier.CONFIG_FILE)
     if config.get("login_method", "mobywatel") not in supported_login_methods():
         config["login_method"] = "mobywatel"
         notifier.save_json(notifier.CONFIG_FILE, config)
@@ -164,9 +164,9 @@ def check_session_valid():
     of every poll, just outside that loop so the button gets an answer
     immediately instead of waiting for the next tick.
     """
-    if not notifier.SESSION_FILE.exists():
+    session = notifier.load_object(notifier.SESSION_FILE)
+    if session is None:
         return False
-    session = notifier.load_json(notifier.SESSION_FILE)
     status, _body, _headers = client.do_request(client.REFRESH_URL, session, method="GET")
     if status == 204:
         try:
@@ -541,9 +541,9 @@ def build_pkk_prefill():
     rather than guessing; if that empties the list, the wizard's normal
     manual-entry fields are all that's shown, same as before this existed.
     """
-    if not notifier.SESSION_FILE.exists():
+    session = notifier.load_object(notifier.SESSION_FILE)
+    if session is None:
         return []
-    session = notifier.load_json(notifier.SESSION_FILE)
     prefill = []
     for p in client.fetch_pkk_profiles(session):
         category_id = pkk_category_id(p["categoryName"])
@@ -622,7 +622,7 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
 
     @staticmethod
     def _load_config_or_empty():
-        return notifier.load_json(notifier.CONFIG_FILE) if notifier.CONFIG_FILE.exists() else {}
+        return notifier.load_object(notifier.CONFIG_FILE) or {}
 
     def do_GET(self):
         if not self.guard_get():
@@ -648,10 +648,10 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
             # unconditional call, not a behavior change for a session-less
             # settings visit.
             pkk_profiles = build_pkk_prefill()
-            if notifier.CONFIG_FILE.exists():
-                self._send(200, render_wizard(notifier.load_json(notifier.CONFIG_FILE), pkk_profiles=pkk_profiles))
-            else:
-                self._send(200, render_wizard(pkk_profiles=pkk_profiles))
+            config = self._load_config_or_empty()
+            # The login screen saves a config with only the login method in it.
+            existing = config if "ntfy_topic" in config else None
+            self._send(200, render_wizard(existing, pkk_profiles=pkk_profiles))
         elif self.path == "/login-status":
             self._send_json(200, {
                 "ready": notifier.SESSION_FILE.exists(),
@@ -1016,7 +1016,7 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
 
 
 class ThreadingServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
-    allow_reuse_address = True
+    allow_reuse_address = dashboard_server.Server.allow_reuse_address
     daemon_threads = True
 
 
@@ -1051,6 +1051,47 @@ def run_keyring_smoke():
     print(f"Secure keyring support passed ({detail}).")
 
 
+def fail_startup(reason):
+    """Show why the app can't start, then exit.
+
+    The release binary has no console, and notifier.notify() does nothing on
+    Windows, so there the reason goes into a message box. sys.stderr is None
+    exactly when there is no console to print to.
+    """
+    if sys.stderr is not None:
+        print(f"Can't start: {reason}", file=sys.stderr)
+    if sys.platform != "win32":
+        notifier.notify("info-kierowca: can't start", reason, "critical")
+    elif sys.stderr is None:
+        import ctypes
+
+        # MB_ICONERROR | MB_SETFOREGROUND
+        ctypes.windll.user32.MessageBoxW(None, reason, "info-kierowca: can't start", 0x10 | 0x10000)
+    sys.exit(1)
+
+
+def check_storage():
+    """Stop with an explanation if the config or state directory is unusable.
+
+    Typically one created by another account or "as administrator" (#122).
+    Falling back to a different directory would split the lock files that
+    prevent a second login or booking, so this only reports it.
+    """
+    for directory, files in (
+        (CONFIG_DIR, (notifier.CONFIG_FILE, notifier.SESSION_FILE)),
+        (STATE_DIR, (notifier.STATUS_FILE, notifier.LOG_FILE)),
+    ):
+        try:
+            fileio.check_private_dir(directory, files)
+        except OSError as e:
+            fail_startup(
+                f"This folder can't be used:\n{directory}\n\n{e}\n\n"
+                "It may have been created by another account or by running the app as "
+                "administrator. Rename the folder (this may need administrator rights), then "
+                "start the app normally."
+            )
+
+
 def main():
     if "--internal-auto-refresh" in sys.argv:
         run_internal_auto_refresh()
@@ -1070,6 +1111,7 @@ def main():
             webbrowser.open(f"http://{HOST}:{PORT}/")
         return
 
+    check_storage()
     logger = notifier.setup_logger()
     if SERVICE_MODE:
         drop_unsupported_login_method(logger)
@@ -1080,6 +1122,18 @@ def main():
     stop_event = threading.Event()
     wake_event = threading.Event()
     AppHandler.wake_event = wake_event
+    try:
+        httpd = ThreadingServer((BIND_HOST, PORT), AppHandler)
+    except OSError as e:
+        # Another copy may have started since the check above (a double
+        # double-click): show that one.
+        if already_running():
+            if not SERVICE_MODE:
+                webbrowser.open(f"http://{HOST}:{PORT}/")
+            return
+        fail_startup(f"Port {PORT} can't be opened, it may be in use by another program.\n\n{e}")
+
+    # Only once the port is ours, so a second copy never sends a search.
     poll_thread = threading.Thread(
         target=notifier.loop,
         args=(logger, dash_status, INTERVAL, stop_event, wake_event),
@@ -1087,22 +1141,6 @@ def main():
     )
     poll_thread.start()
 
-    try:
-        httpd = ThreadingServer((BIND_HOST, PORT), AppHandler)
-    except OSError as e:
-        # already_running() only returns True for a listener that answers our
-        # own /status.json. Anything else on the port (a crashed instance
-        # mid-shutdown, an unrelated dev server) lands here — and the release
-        # binary is built --windowed, so an unhandled traceback would mean
-        # double-clicking the app appears to do nothing at all.
-        stop_event.set()
-        notifier.notify(
-            "info-kierowca: can't start",
-            f"Port {PORT} is already in use by another program.",
-            "critical",
-        )
-        print(f"Can't start: port {PORT} is already in use ({e}).", file=sys.stderr)
-        sys.exit(1)
     if SERVICE_MODE:
         # The container stops with SIGTERM. Leave serve_forever() through the
         # same path as Ctrl+C so the poll thread is told to stop.

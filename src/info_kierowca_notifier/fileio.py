@@ -67,6 +67,28 @@ def make_private_dir(path):
     return path
 
 
+def check_private_dir(path, files=()):
+    """Create `path` if needed and raise OSError unless it is really usable:
+    a file can be created and deleted in it, and each of `files` that exists
+    can be read.
+
+    Tried rather than asked: os.access() ignores Windows ACLs. Not mkstemp()
+    either, which on Windows takes a denied directory for a name collision
+    and retries practically forever.
+    """
+    make_private_dir(path)
+    probe = path / f".write-test.{os.getpid()}"
+    os.close(os.open(probe, os.O_WRONLY | os.O_CREAT, 0o600))
+    unlink(probe)
+    for file in files:
+        try:
+            _retry_sharing_violation(
+                lambda: os.close(os.open(file, os.O_RDONLY)), REPLACE_ATTEMPTS, time.sleep
+            )
+        except FileNotFoundError:
+            pass
+
+
 def write_private_text(path, text):
     """Atomically publish `text` at `path`, owner-only from the first byte.
 
