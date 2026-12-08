@@ -101,5 +101,13 @@ jobs:
             docker compose kill -s KILL
             docker compose up -d --wait --wait-timeout 60
           done
+      - name: A login lock left by a hard kill is not taken for a live login
+        run: |
+          # PID 1 (docker-init) is alive in every container, like a reused PID.
+          docker compose exec -T notifier sh -c 'echo 1 > ~/.local/state/info-kierowca-notifier/auto-refresh.lock'
+          curl -s http://127.0.0.1:8787/login-status | grep -q '"in_progress": true'
+          docker compose kill -s KILL
+          docker compose up -d --wait --wait-timeout 60
+          curl -s http://127.0.0.1:8787/login-status | grep -q '"in_progress": false'
       - if: failure()
         run: docker compose logs
