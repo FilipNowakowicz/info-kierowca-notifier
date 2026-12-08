@@ -5,6 +5,17 @@ All notable changes to **Info Kierowca Notifier** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
+## [2.6.1] - 2026-12-08
+Fixes a startup crash on Windows and other cases where the app stopped working without saying why. Thanks @tutuu9 for the report and fix (#122, #123).
+
+### Fixed
+- Windows: the app no longer crashes on startup with `PermissionError` (WinError 5) when it isn't allowed to change the attributes of its state folder (#122, #123).
+- If the config or state folder can't be used at all, the app names the folder and explains what to do instead of crashing. On Windows this and other startup errors are shown in a message box (#124).
+- Windows: folders created by the app keep the permissions of your user profile, so running from source as administrator can't lock you out of them later (#123).
+- Windows: two copies of the app can no longer run and search at the same time (#124).
+- A damaged `session.json` starts a new login instead of making every check fail, and a damaged `config.json` no longer stops the main page and Settings from loading (#124).
+- Settings and session files are flushed to disk when saved, so a power cut is less likely to damage them (#124).
+
 ## [2.6.0] - 2026-12-07
 Docker support for always-on Linux servers. Thanks @tutuu9 for proposing and building it (#115, #118).
 
