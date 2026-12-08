@@ -42,8 +42,7 @@ def _atomic_write(path, payload):
     # real caller) still needs tightening the same way paths.ensure_state_dir()
     # does elsewhere — mode= only applies at creation time, so the explicit
     # chmod also backfills a directory that predates this fix.
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path.parent.chmod(0o700)
+    fileio.make_private_dir(path.parent)
     descriptor, temporary_name = tempfile.mkstemp(
         dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
     )
@@ -80,8 +79,7 @@ def create_lock(path, owner):
     the link fails if the lock exists, and readers never see a half-written
     lock (the launcher deletes a malformed one as stale).
     """
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path.parent.chmod(0o700)
+    fileio.make_private_dir(path.parent)
     descriptor, temporary_name = tempfile.mkstemp(
         dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
     )

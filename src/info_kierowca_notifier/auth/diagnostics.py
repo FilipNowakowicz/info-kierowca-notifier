@@ -6,9 +6,12 @@ from info_kierowca_notifier.paths import AUTO_REFRESH_LOG_FILE, ensure_state_dir
 
 
 def open_log(path):
-    # Apply owner-only permissions to both new and existing log files.
+    # Apply owner-only permissions to both new and existing log files. POSIX
+    # only: on Windows chmod restricts nothing and can be denied outright.
     def open_private(path, flags):
         fd = os.open(path, flags, 0o600)
+        if os.name != "posix":
+            return fd
         try:
             os.chmod(path, 0o600)
         except OSError:
