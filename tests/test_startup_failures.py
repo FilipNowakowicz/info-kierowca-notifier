@@ -18,7 +18,7 @@ from info_kierowca_notifier import app, fileio, notifier
 LOGGER = logging.getLogger("test.startup_failures")
 WINDOWS = os.name == "nt"
 EVERYONE = "*S-1-1-0"
-SYSTEM = "*S-1-5-18"
+USERS = "*S-1-5-32-545"
 
 # main() itself, without touching a browser, the desktop or a running instance.
 RUN_APP = """
@@ -65,11 +65,14 @@ class UnusableFolderTests(unittest.TestCase):
     def test_a_locked_folder_is_named_instead_of_a_traceback(self):
         for folder in (self.config, self.state):
             with self.subTest(folder=folder.parent.name):
-                icacls(folder, "/inheritance:r", "/grant:r", f"{SYSTEM}:(OI)(CI)F")
+                # Not the right to change permissions, so it can be undone.
+                icacls(folder, "/deny", f"{EVERYONE}:(RD,WD,AD,DC)")
+                with self.assertRaises(PermissionError):
+                    (folder / "probe").write_text("")
                 try:
                     result = self.run_app()
                 finally:
-                    icacls(folder, "/reset")
+                    icacls(folder, "/remove:d", EVERYONE)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(str(folder), result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
@@ -90,14 +93,16 @@ class UnusableFolderTests(unittest.TestCase):
                 self.state.chmod(0o700)
             result = self.run_app()
         finally:
-            icacls(self.state, "/reset")
+            icacls(self.state, "/remove:d", EVERYONE)
         self.assertIn("REACHED_SERVER", result.stderr)
 
     @unittest.skipUnless(WINDOWS, "Windows ACLs")
     def test_a_new_folder_keeps_the_inherited_permissions(self):
+        # mkdir(mode=0o700) would drop this entry on CPython 3.11.10+/3.12.4+.
+        icacls(self.home, "/grant", f"{USERS}:(OI)(CI)(RX)")
         folder = self.home / "new"
         fileio.make_private_dir(folder)
-        self.assertIn("(I)", icacls(folder))
+        self.assertIn(r"BUILTIN\Users", icacls(folder))
 
 
 class CheckPrivateDirTests(unittest.TestCase):
