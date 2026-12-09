@@ -427,7 +427,7 @@ console.log(JSON.stringify({result: RESULT, clicked}));
         ), patch.object(open_logged_in_browser.time, "monotonic", side_effect=[0, 21]):
             self.assertFalse(open_logged_in_browser._poll_until_truthy("host", 1, "js", timeout=20))
 
-    def _run_login_click(self, specs, targets):
+    def _run_login_click(self, specs, targets, hostname="login.gov.pl"):
         if not shutil.which("node"):
             self.skipTest("Node.js is required for login chooser behavior tests")
         script = r"""
@@ -456,7 +456,7 @@ global.window = {innerWidth: 900, innerHeight: 800, devicePixelRatio: 1,
   getComputedStyle: el => ({display: 'block', visibility: 'visible', opacity: '1', cursor: el._cursor})};
 global.getComputedStyle = window.getComputedStyle;
 global.sessionStorage = {getItem: () => null, setItem: () => {}};
-global.location = {hostname: 'login.gov.pl', href: 'https://login.gov.pl/'};
+global.location = {hostname: HOSTNAME, href: 'https://' + HOSTNAME + '/'};
 global.document = {
   body: {innerText: '', textContent: ''},
   querySelector: () => null,
@@ -466,7 +466,8 @@ console.log(JSON.stringify({result: __ikw_findAndClick(TARGETS), clicked}));
 """
         completed = subprocess.run(
             ["node", "-e", "const SCENARIO=" + json.dumps(specs, ensure_ascii=False) +
-             ";\nconst TARGETS=" + json.dumps(targets, ensure_ascii=False) + ";\n" +
+             ";\nconst TARGETS=" + json.dumps(targets, ensure_ascii=False) +
+             ";\nconst HOSTNAME=" + json.dumps(hostname) + ";\n" +
              auto_refresh_session.CLICK_LOGIC_JS + "\n" + script],
             check=True, capture_output=True, text=True, encoding="utf-8",
         )
@@ -492,6 +493,16 @@ console.log(JSON.stringify({result: __ikw_findAndClick(TARGETS), clicked}));
         }
         result = self._run_login_click(twins, ["Aplikacja mObywatel"])
         self.assertEqual(result["result"]["reason"], "ambiguous_match")
+        self.assertEqual(result["clicked"], [])
+
+    def test_qr_page_instructions_are_never_clicked(self):
+        # The QR page is a new origin without the stop flag; its instruction
+        # text matches "Zaloguj się". Both the observer and the fallback
+        # poll go through __ikw_findAndClick, so it must refuse there.
+        qr = {"step": {"tag": "li", "text": "Zaloguj się do aplikacji mObywatel.", "cursor": "pointer"}}
+        result = self._run_login_click(qr, ["Aplikacja mObywatel", "gov.pl", "Zaloguj się"],
+                                       hostname="login.mobywatel.gov.pl")
+        self.assertEqual(result["result"]["reason"], "stopped")
         self.assertEqual(result["clicked"], [])
 
     def _run_pz_chooser(self, specs):
