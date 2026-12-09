@@ -1,0 +1,207 @@
+"""Send the mObywatel login code to the phone, so nobody has to scan a screen.
+
+login.mobywatel.gov.pl fetches each login code from ``api/login/auth/qr-code``
+as ``{"token": ..., "value": "data:image/png;base64,..."}``. On a phone the
+page itself turns ``token`` into a "Przejdź do aplikacji" button that opens
+``mobywatel://app/institutions?qrCode=<token>`` (``deepLinkPrefix`` in the
+page's own ``main-*.js``, read 2026-12-09). This module captures that response
+inside the relogin browser and pushes it through ntfy: tapping the
+notification opens the mObywatel app on the same login, and the attached QR
+image still works from a second screen.
+
+A code lives five minutes and the page then shows an "Odśwież kod" button.
+:class:`QrLoginPusher` clicks it and pushes the fresh code, but only
+``MAX_PUSHED_CODES`` times per login, so a login nobody answers does not
+buzz the phone all night.
+
+The token is a short-lived login request, not a credential of the user's:
+whoever answers it logs *this browser* in with *their own* identity. It goes
+only to the user's own ntfy topic, like every other push.
+"""
+import base64
+import time
+
+from info_kierowca_notifier.browser import cdp as cdp_client
+
+
+QR_HOST = "login.mobywatel.gov.pl"
+QR_API_PATH = "api/login/auth/qr-code"
+DEEP_LINK_PREFIX = "mobywatel://app/institutions?qrCode="
+QR_LIFETIME_SECONDS = 300
+# Seconds past the code's lifetime before the refresh button is clicked, so
+# the page has rendered its expired state.
+REFRESH_GRACE_SECONDS = 3
+REFRESH_RETRY_SECONDS = 10
+MAX_PUSHED_CODES = 6  # 6 x 5 minutes: half an hour of fresh codes per login
+MAX_IMAGE_BYTES = 512 * 1024
+
+# Registered with Page.addScriptToEvaluateOnNewDocument before the login
+# chain starts, so it is in place when login.mobywatel.gov.pl's app asks for
+# its first code. It only observes responses; requests are not changed.
+QR_CAPTURE_JS = r"""
+(function () {
+  if (location.hostname !== '%(host)s' || window.__ikw_qr_hooked) return;
+  window.__ikw_qr_hooked = true;
+  var PATH = '%(path)s';
+  function matches(url) {
+    try { return String(url).indexOf(PATH) >= 0; } catch (e) { return false; }
+  }
+  function record(text) {
+    try {
+      var data = typeof text === 'string' ? JSON.parse(text) : text;
+      if (!data || typeof data.token !== 'string' || !data.token) return;
+      window.__ikw_qr = {
+        token: data.token,
+        image: typeof data.value === 'string' ? data.value : ''
+      };
+    } catch (e) {}
+  }
+  var open = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    try {
+      if (matches(url)) {
+        this.addEventListener('load', function () {
+          if (this.status < 200 || this.status >= 300) return;
+          record(this.responseType === '' || this.responseType === 'text'
+            ? this.responseText : this.response);
+        });
+      }
+    } catch (e) {}
+    return open.apply(this, arguments);
+  };
+  if (window.fetch) {
+    var originalFetch = window.fetch;
+    window.fetch = function (input) {
+      var promise = originalFetch.apply(this, arguments);
+      try {
+        var url = typeof input === 'string' ? input : (input && input.url) || '';
+        if (matches(url)) {
+          promise.then(function (response) {
+            if (response.ok) response.clone().json().then(record, function () {});
+          }, function () {});
+        }
+      } catch (e) {}
+      return promise;
+    };
+  }
+})();
+""" % {"host": QR_HOST, "path": QR_API_PATH}
+
+READ_QR_JS = (
+    "(function(){var q=window.__ikw_qr;"
+    "return (location.hostname==='%s'&&q)?{token:q.token,image:q.image}:null;})()" % QR_HOST
+)
+
+# The expired view's button carries this aria-label; the narrow layout's
+# combined copy/refresh button reads "Odśwież kod" only once expired.
+REFRESH_QR_JS = r"""
+(function () {
+  var buttons = document.querySelectorAll('button');
+  for (var i = 0; i < buttons.length; i++) {
+    var label = (buttons[i].getAttribute('aria-label') || '').toLowerCase();
+    var text = (buttons[i].textContent || '').replace(/\s+/g, ' ').trim();
+    if (label.indexOf('odświeżenie kodu qr') >= 0 || text === 'Odśwież kod') {
+      buttons[i].click();
+      return true;
+    }
+  }
+  return false;
+})()
+"""
+
+
+def register_capture(host, port, target):
+    """Install QR_CAPTURE_JS on every future document of ``target``."""
+    current = cdp_client.get_page_target(host, port, target.id)
+    with cdp_client.cdp_socket(current.websocket_url) as sock:
+        cdp_client.cdp_call(sock, 1, "Page.enable")
+        cdp_client.cdp_call(
+            sock, 2, "Page.addScriptToEvaluateOnNewDocument", {"source": QR_CAPTURE_JS}
+        )
+
+
+def deep_link(token):
+    """The link the official page opens on a phone, or None for a bad token."""
+    if not isinstance(token, str) or not token or len(token) > 512:
+        return None
+    if not all(33 <= ord(ch) < 127 for ch in token):
+        return None
+    return DEEP_LINK_PREFIX + token
+
+
+def decode_image(data_url):
+    """PNG bytes from the API's data URL, or None if it is not one."""
+    prefix = "data:image/png;base64,"
+    if not isinstance(data_url, str) or not data_url.startswith(prefix):
+        return None
+    try:
+        image = base64.b64decode(data_url[len(prefix):], validate=True)
+    except ValueError:
+        return None
+    if not image.startswith(b"\x89PNG") or len(image) > MAX_IMAGE_BYTES:
+        return None
+    return image
+
+
+class QrLoginPusher:
+    """Called once per wait loop tick; pushes each new code exactly once.
+
+    ``evaluate(expression)`` runs JS in the login tab and returns its value;
+    ``push_code(link, image, number)`` sends a code; ``push_exhausted()``
+    says codes stopped refreshing. Errors from ``evaluate`` (Chrome
+    mid-navigation) are expected and simply retried on the next tick.
+    """
+
+    def __init__(self, evaluate, push_code, push_exhausted, *, clock=time.monotonic,
+                 logger=None, max_codes=MAX_PUSHED_CODES):
+        self.evaluate = evaluate
+        self.push_code = push_code
+        self.push_exhausted = push_exhausted
+        self.clock = clock
+        self.log = logger or (lambda _message: None)
+        self.max_codes = max_codes
+        self.last_token = None
+        self.captured_at = None
+        self.next_refresh_at = None
+        self.pushed = 0
+        self.exhausted = False
+
+    def tick(self):
+        try:
+            state = self.evaluate(READ_QR_JS)
+        except Exception:
+            return
+        token = state.get("token") if isinstance(state, dict) else None
+        if not token:
+            return
+        now = self.clock()
+        if token != self.last_token:
+            self.last_token = token
+            self.captured_at = now
+            self.next_refresh_at = now + QR_LIFETIME_SECONDS + REFRESH_GRACE_SECONDS
+            self._push(token, state.get("image"))
+            return
+        if self.exhausted or now < self.next_refresh_at:
+            return
+        if self.pushed >= self.max_codes:
+            self.exhausted = True
+            self.log(f"mObywatel code push: stopped after {self.pushed} code(s)")
+            self.push_exhausted()
+            return
+        self.next_refresh_at = now + REFRESH_RETRY_SECONDS
+        try:
+            clicked = self.evaluate(REFRESH_QR_JS)
+        except Exception:
+            clicked = False
+        if clicked:
+            self.log("mObywatel code expired; requested a new one")
+
+    def _push(self, token, data_url):
+        link = deep_link(token)
+        if link is None:
+            self.log("mObywatel code push: unexpected token format, not sent")
+            return
+        self.pushed += 1
+        outcome = self.push_code(link, decode_image(data_url), self.pushed)
+        detail = getattr(outcome, "detail", outcome)
+        self.log(f"mObywatel code push #{self.pushed}: {detail}")

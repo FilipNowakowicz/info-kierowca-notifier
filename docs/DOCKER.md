@@ -58,7 +58,15 @@ docker compose exec notifier cat /home/notifier/.config/info-kierowca-notifier/v
 When a session expires later, open the viewer again; the app starts a new login
 there by itself. **Settings → Get new session now** starts one by hand.
 
-You need to be able to scan the QR code shown in the viewer. With one phone that
+With an ntfy topic set and **Settings → relogin phone alerts** on, the app also
+sends each mObywatel login code to your phone. Tap the notification to open the
+mObywatel app on that login and confirm it; no viewer and no scanning needed.
+The QR image is attached for scanning from another screen. A code is valid for
+five minutes; the app fetches and sends a fresh one when it expires, up to six
+codes (half an hour) per login. After that, use **Settings → Get new session
+now**.
+
+Without the push, you need to be able to scan the QR code shown in the viewer. With one phone that
 usually means showing the viewer on a second screen. If the login page offers a
 numeric code instead of, or next to, the QR code, the mObywatel app can take that
 code, so a single phone may be enough. This depends on the government login page.

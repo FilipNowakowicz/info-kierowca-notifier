@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from email.header import Header
+import json
 import ssl
 import urllib.error
 import urllib.request
@@ -67,12 +68,22 @@ def header_value(text):
     return Header(text, "utf-8").encode(linesep=" ")
 
 
-def push_ntfy(topic, title, message, priority="default", tags=None, *, timeout=DEFAULT_TIMEOUT):
+def push_ntfy(
+    topic, title, message, priority="default", tags=None, *,
+    click=None, actions=None, attachment=None, filename=None, timeout=DEFAULT_TIMEOUT,
+):
     """Send one notification and return its verified delivery outcome.
 
     A successful outcome requires a 2xx HTTP response. TLS failures fail
     closed through :mod:`tls_transport`; this function never retries with a
     permissive context.
+
+    ``click`` is the URL a tap on the notification opens (ntfy accepts app
+    schemes such as ``mobywatel://`` too). ``actions`` is a list of ntfy
+    action dicts, sent in ntfy's JSON header form so URLs containing commas
+    or semicolons need no escaping. ``attachment`` (bytes) is uploaded as the
+    request body with ``filename``; the text then travels in the ``Message``
+    header, which is how ntfy pairs a file with a message.
     """
     if not topic:
         return NotificationOutcome(NOT_CONFIGURED, "No notification topic is configured.")
@@ -80,8 +91,18 @@ def push_ntfy(topic, title, message, priority="default", tags=None, *, timeout=D
     headers = {"Title": header_value(title), "Priority": priority}
     if tags:
         headers["Tags"] = header_value(",".join(tags))
+    if click:
+        headers["Click"] = click
+    if actions:
+        headers["Actions"] = header_value(json.dumps(actions, separators=(",", ":")))
+    if attachment is not None:
+        headers["Filename"] = filename or "attachment"
+        headers["Message"] = header_value(message.replace("\n", "\\n"))
+        data, method = attachment, "PUT"
+    else:
+        data, method = message.encode("utf-8"), "POST"
     request = urllib.request.Request(
-        f"{NTFY_URL}/{topic}", data=message.encode("utf-8"), headers=headers, method="POST"
+        f"{NTFY_URL}/{topic}", data=data, headers=headers, method=method
     )
     try:
         with tls_transport.urlopen(request, timeout=timeout) as response:

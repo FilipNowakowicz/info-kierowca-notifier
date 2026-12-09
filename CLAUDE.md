@@ -400,6 +400,15 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
     `info-kierowca-dashboard.service` with no Settings modal behind it (see this file's own docstring
     notes above), so wiring a click handler here would silently do nothing on that path.
     `paths.empty_status()` carries the key (`False`) for schema consistency with `session_expires_estimate`/`paused`, though the JS treats a missing key as falsy regardless.
+- `src/info_kierowca_notifier/auth/qr_push.py` — pushes each mObywatel login code to ntfy
+  (2026-12-09, by user request: scanning the noVNC viewer was impractical). A script registered
+  on the login tab records `login.mobywatel.gov.pl`'s `api/login/auth/qr-code` response
+  (`{token, value}`; the app uses XHR, confirmed live). The push's Click/action URL is
+  `mobywatel://app/institutions?qrCode=<token>`, the same link the page's own mobile
+  "Przejdź do aplikacji" button opens, and the QR PNG is attached. `QrLoginPusher.tick()` runs
+  from `wait_for_cookies()`'s `on_tick`, clicks "Odśwież kod QR" after the 5-minute expiry, and
+  stops after `MAX_PUSHED_CODES`. Gated by `phone_alerts_relogin`, not by `--no-phone-push`
+  (it is the login itself, not an alert).
 - `src/info_kierowca_notifier/browser/cdp.py` — shared Chrome DevTools Protocol helpers used by `tools/pull_session_cookies.py`,
   `src/info_kierowca_notifier/auth/session.py`, and `src/info_kierowca_notifier/booking/reschedule.py` (cookie reads *and* writes via
   `Storage.getCookies`/`setCookies`, JS eval in the page, navigation, and registering a script to

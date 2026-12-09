@@ -46,6 +46,7 @@ from info_kierowca_notifier.auth import sms as sms_provider
 from info_kierowca_notifier import fileio
 from info_kierowca_notifier import ntfy_transport
 from info_kierowca_notifier.auth import relogin_control
+from info_kierowca_notifier.auth import qr_push
 
 from info_kierowca_notifier.paths import AUTO_REFRESH_LOCK as LOCK_FILE  # noqa: E402
 from info_kierowca_notifier.paths import AUTO_REFRESH_RESTART_REQUEST as RESTART_REQUEST_FILE  # noqa: E402
@@ -500,6 +501,55 @@ def push_ntfy(title, message, priority="default", tags=None):
     return ntfy_transport.push_ntfy(topic, title, message, priority=priority, tags=tags)
 
 
+def _relogin_push_topic():
+    """The ntfy topic for relogin pushes, or None when they are turned off."""
+    try:
+        config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not config.get("phone_alerts_relogin", True):
+        return None
+    return config.get("ntfy_topic") or None
+
+
+def push_qr_code(link, image, number):
+    """Push one mObywatel login code: tap opens the app, image is for scanning."""
+    topic = _relogin_push_topic()
+    if not topic:
+        return ntfy_transport.NotificationOutcome(
+            ntfy_transport.NOT_CONFIGURED, "Phone alerts are disabled or not configured."
+        )
+    minutes = qr_push.QR_LIFETIME_SECONDS // 60
+    message = (
+        f"Tap to open mObywatel and confirm the login (code valid for {minutes} minutes)."
+        + (" The attached QR works from another screen." if image else "")
+    )
+    return ntfy_transport.push_ntfy(
+        topic,
+        "info-kierowca: log in with mObywatel",
+        message,
+        # The first code buzzes; refreshed ones arrive quietly in the drawer.
+        priority="high" if number == 1 else "low",
+        click=link,
+        actions=[{"action": "view", "label": "Open mObywatel", "url": link, "clear": True}],
+        attachment=image,
+        filename="mobywatel-qr.png" if image else None,
+    )
+
+
+def push_qr_exhausted():
+    topic = _relogin_push_topic()
+    if not topic:
+        return
+    ntfy_transport.push_ntfy(
+        topic,
+        "info-kierowca: mObywatel login code expired",
+        "No more codes will be sent for this login. Use Settings → Get new session now "
+        "to start a new one.",
+        priority="low",
+    )
+
+
 def _maybe_notify_relogin_paused(backoff, login_method):
     """Tell the user, once, the moment automatic Profil Zaufany relogin has
     just been paused for good by auth.launch.trigger_auto_refresh()'s
@@ -566,6 +616,7 @@ class ReloginRestartRequested(Exception):
 
 def wait_for_cookies(
     host, port, timeout, chrome_proc, target=None, should_restart=None, observer_identifier=None,
+    on_tick=None,
 ):
     """timeout=None waits indefinitely — but always bails out the moment
     chrome_proc has exited. Without this, a crashed/killed Chrome left this
@@ -602,6 +653,9 @@ def wait_for_cookies(
     remove_observer_script() so no future document — this tab's own
     fallback poll or the injected observer, on any origin, reached by
     forward or backward navigation — auto-clicks anything again.
+
+    `on_tick` runs once per poll after the cookie check; main() passes the
+    mObywatel code pusher (auth.qr_push) here.
     """
     deadline = None if timeout is None else time.monotonic() + timeout
     # Periodic heartbeat, not per-poll: try_auto_click() now returns a
@@ -660,6 +714,11 @@ def wait_for_cookies(
                     f"consent_overlay={diagnostics.get('consent_overlay_present')}"
                 )
                 next_heartbeat = time.monotonic() + heartbeat_interval
+        if on_tick:
+            try:
+                on_tick()
+            except Exception as exc:
+                log_diagnostic(f"wait tick error: {exc!r}")
         time.sleep(0.5)
     return None
 
@@ -711,6 +770,7 @@ def main():
         return
 
     chrome_proc = None
+    qr_pusher = None
     restart_shutdown = False
     backoff = RetryBackoff(RELOGIN_BACKOFF_FILE)
     try:
@@ -784,6 +844,19 @@ def main():
             cookies = provider.authenticate()
             password = None
         else:
+            # Best effort: without it the login still works by scanning.
+            try:
+                qr_push.register_capture("127.0.0.1", args.port, login_target)
+            except Exception as exc:
+                log_diagnostic(f"mObywatel code capture not registered: {exc!r}")
+            qr_pusher = qr_push.QrLoginPusher(
+                lambda expression: cdp_client.evaluate_in_target(
+                    "127.0.0.1", args.port, login_target, expression
+                ),
+                push_qr_code,
+                push_qr_exhausted,
+                logger=log_diagnostic,
+            )
             observer_identifier = register_and_navigate(
                 "127.0.0.1", args.port, login_target, args.url, AUTO_CLICK_OBSERVER_JS
             )
@@ -793,6 +866,7 @@ def main():
                     RESTART_REQUEST_FILE, owner
                 ),
                 observer_identifier=observer_identifier,
+                on_tick=qr_pusher.tick,
             ))
             cookies = provider.authenticate()
 
@@ -826,6 +900,13 @@ def main():
             "info-kierowca: session refreshed",
             "Logged back in — the notifier will pick it up on the next check",
         )
+        if qr_pusher is not None and qr_pusher.pushed:
+            topic = _relogin_push_topic()
+            if topic:
+                ntfy_transport.push_ntfy(
+                    topic, "info-kierowca: logged in",
+                    "Session refreshed — slot checks continue.", priority="low",
+                )
     except ReloginRestartRequested:
         restart_shutdown = True
         log_diagnostic("Explicit restart requested; closing the current QR login cleanly.")
