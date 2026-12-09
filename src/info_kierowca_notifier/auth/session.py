@@ -150,8 +150,20 @@ function __ikw_withPageDiag(result) {
   for (var key in diag) { result[key] = diag[key]; }
   return result;
 }
+var __IKW_QR_HOST = 'login.mobywatel.gov.pl';
 function __ikw_findAndClick(targets) {
   if (__ikw_stopped()) return __ikw_withPageDiag(__ikw_diagnostics('', '', null, 'stopped'));
+  // The QR page is the end of the chain. It is a new origin, so the stop
+  // flag set on login.gov.pl is not visible here, and its instructions
+  // ("Zaloguj się do aplikacji mObywatel.") match the "Zaloguj się" target.
+  // Without this the observer injected into this document clicked them on
+  // every mutation for the whole wait, not just the Python fallback poll.
+  try {
+    if (String(location.hostname || '').toLowerCase() === __IKW_QR_HOST) {
+      try { sessionStorage.setItem(__IKW_STOP_KEY, '1'); } catch (e) {}
+      return __ikw_withPageDiag(__ikw_diagnostics('', '', null, 'stopped'));
+    }
+  } catch (e) {}
   if (__ikw_pageIsKnownError()) return __ikw_withPageDiag(__ikw_diagnostics('', '', null, 'known_error_page'));
   var all = document.querySelectorAll('button, a, [role="button"], li, div, span');
   for (var ti = 0; ti < targets.length; ti++) {
