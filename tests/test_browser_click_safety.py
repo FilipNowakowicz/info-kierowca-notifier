@@ -107,6 +107,24 @@ console.log(JSON.stringify({result: RESULT, clicked}));
                 }, "Zaloguj się")
                 self.assertEqual(result["result"]["reason"], "not_found")
 
+    def test_login_chooser_inside_auth_page_nav_is_eligible(self):
+        # info-kierowca.pl wraps its chooser tiles in
+        # <nav class="auth-page__left"> (live 2026-12-09); a plain <nav>
+        # (site menu) must still be rejected.
+        chooser = {
+            "nav": {"tag": "nav", "className": "auth-page__left", "text": "eDO App gov.pl"},
+            "card": {"tag": "mat-card", "className": "mat-mdc-card auth-card", "role": "button",
+                     "text": "gov.pl", "parent": "nav", "name": "gov-tile"},
+        }
+        result = self._run_click_scenario(chooser, "gov.pl")
+        self.assertEqual(result["clicked"], ["gov-tile"])
+
+        menu = {
+            "nav": {"tag": "nav", "className": "main-menu", "text": "gov.pl"},
+            "link": {"tag": "a", "text": "gov.pl", "parent": "nav"},
+        }
+        self.assertEqual(self._run_click_scenario(menu, "gov.pl")["result"]["reason"], "not_found")
+
     def test_unrelated_gov_link_is_rejected_but_login_gov_is_eligible(self):
         unrelated = self._run_click_scenario({
             "link": {"tag": "a", "text": "Zaloguj się", "href": "https://www.gov.pl/help"},
@@ -306,6 +324,32 @@ console.log(JSON.stringify({result: RESULT, clicked}));
         self.assertEqual(click_mock.call_count, 1)
         remove_mock.assert_called_once_with("127.0.0.1", 9333, "tab", "script-9")
 
+    def test_wait_for_cookies_stops_clicking_on_the_qr_page(self):
+        # The QR page's instruction list contains "Zaloguj się do aplikacji
+        # mObywatel.", which matched the "Zaloguj się" target and was
+        # clicked every 0.5s when the tile had been clicked by hand.
+        chrome = Mock()
+        chrome.poll.side_effect = [None, None, None, 1]
+        with patch.object(
+            auto_refresh_session.cdp_client, "fetch_cookies", side_effect=RuntimeError("waiting"),
+        ), patch.object(
+            auto_refresh_session, "try_auto_click",
+            side_effect=[{
+                "clicked": True, "requested_label": "Zaloguj się",
+                "matched_text": "Zaloguj się do aplikacji mObywatel.",
+                "page_host": "login.mobywatel.gov.pl",
+            }],
+        ) as click_mock, patch.object(
+            auto_refresh_session, "remove_observer_script",
+        ) as remove_mock, patch.object(
+            auto_refresh_session.time, "sleep", return_value=None,
+        ):
+            auto_refresh_session.wait_for_cookies(
+                "127.0.0.1", 9333, None, chrome, target="tab", observer_identifier="script-2",
+            )
+        self.assertEqual(click_mock.call_count, 1)
+        remove_mock.assert_called_once_with("127.0.0.1", 9333, "tab", "script-2")
+
     def test_register_and_navigate_returns_registration_identifier(self):
         target = SimpleNamespace(id="target-1", websocket_url="ws://127.0.0.1:9333/devtools/x")
 
@@ -382,6 +426,73 @@ console.log(JSON.stringify({result: RESULT, clicked}));
             return_value={"clicked": False, "reason": "ambiguous_match"},
         ), patch.object(open_logged_in_browser.time, "monotonic", side_effect=[0, 21]):
             self.assertFalse(open_logged_in_browser._poll_until_truthy("host", 1, "js", timeout=20))
+
+    def _run_login_click(self, specs, targets):
+        if not shutil.which("node"):
+            self.skipTest("Node.js is required for login chooser behavior tests")
+        script = r"""
+const clicked = [];
+const made = {};
+function build(name) {
+  if (made[name]) return made[name];
+  const spec = SCENARIO[name];
+  const el = made[name] = {
+    tagName: (spec.tag || 'span').toUpperCase(), id: '', className: spec.className || '',
+    innerText: spec.text || '', textContent: spec.text || '', href: '',
+    parentElement: spec.parent ? build(spec.parent) : null,
+    offsetWidth: 10, offsetHeight: 10, getClientRects: () => [1],
+    getAttribute: name => name === 'role' ? (spec.role || '') : '',
+    contains: function(other) {
+      for (let cur = other; cur; cur = cur.parentElement) if (cur === this) return true;
+      return false;
+    },
+    click: () => clicked.push(name),
+    _cursor: spec.cursor || ''
+  };
+  return el;
+}
+Object.keys(SCENARIO).forEach(build);
+global.window = {innerWidth: 900, innerHeight: 800, devicePixelRatio: 1,
+  getComputedStyle: el => ({display: 'block', visibility: 'visible', opacity: '1', cursor: el._cursor})};
+global.getComputedStyle = window.getComputedStyle;
+global.sessionStorage = {getItem: () => null, setItem: () => {}};
+global.location = {hostname: 'login.gov.pl', href: 'https://login.gov.pl/'};
+global.document = {
+  body: {innerText: '', textContent: ''},
+  querySelector: () => null,
+  querySelectorAll: () => Object.keys(SCENARIO).map(name => made[name])
+};
+console.log(JSON.stringify({result: __ikw_findAndClick(TARGETS), clicked}));
+"""
+        completed = subprocess.run(
+            ["node", "-e", "const SCENARIO=" + json.dumps(specs, ensure_ascii=False) +
+             ";\nconst TARGETS=" + json.dumps(targets, ensure_ascii=False) + ";\n" +
+             auto_refresh_session.CLICK_LOGIC_JS + "\n" + script],
+            check=True, capture_output=True, text=True, encoding="utf-8",
+        )
+        return json.loads(completed.stdout)
+
+    def test_login_tile_with_nested_pointer_labels_is_one_control(self):
+        # login.gov.pl's tile: a button whose label spans all inherit
+        # cursor:pointer (live markup, 2026-12-09).
+        pointer = {"cursor": "pointer"}
+        tile = {
+            "button": {"tag": "button", "role": "link", "text": "Aplikacja mObywatel Polecany Skanuj kod QR", **pointer},
+            "wrapper": {"parent": "button", "text": "Aplikacja mObywatel Polecany", **pointer},
+            "title": {"parent": "wrapper", "text": "Aplikacja mObywatel", **pointer},
+            "label": {"parent": "title", "text": "Aplikacja mObywatel", **pointer},
+        }
+        result = self._run_login_click(tile, ["Aplikacja mObywatel"])
+        self.assertEqual(result["clicked"], ["label"])
+
+        # Two separate tiles with the same label still abstain.
+        twins = {
+            "a": {"tag": "button", "text": "Aplikacja mObywatel"},
+            "b": {"tag": "button", "text": "Aplikacja mObywatel"},
+        }
+        result = self._run_login_click(twins, ["Aplikacja mObywatel"])
+        self.assertEqual(result["result"]["reason"], "ambiguous_match")
+        self.assertEqual(result["clicked"], [])
 
     def _run_pz_chooser(self, specs):
         if not shutil.which("node"):

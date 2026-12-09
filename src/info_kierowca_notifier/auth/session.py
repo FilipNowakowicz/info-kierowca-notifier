@@ -182,6 +182,16 @@ function __ikw_findAndClick(targets) {
         if (!duplicate) candidates.push([clickable, t, t.toLowerCase() === text.toLowerCase()]);
       }
     }
+    // Matches nested inside one another belong to one control: CSS
+    // `cursor: pointer` is inherited, so every label <span> inside
+    // login.gov.pl's "Aplikacja mObywatel" tile button looked like its own
+    // clickable control, and the tile was skipped as ambiguous (live
+    // 2026-12-09). Keep the innermost; its click bubbles to the tile.
+    candidates = candidates.filter(function(candidate) {
+      return !candidates.some(function(other) {
+        return other[0] !== candidate[0] && candidate[0].contains(other[0]);
+      });
+    });
     if (candidates.length) {
       var exactCandidates = candidates.filter(function(candidate) { return candidate[2]; });
       if (exactCandidates.length === 1) {
@@ -613,9 +623,14 @@ def wait_for_cookies(
             # targets[0] before we got here. Treat that the same as clicking
             # it ourselves: either way the final target has been reached and
             # nothing should keep trying to click anything, on this document
-            # or the next one.
+            # or the next one. Landing on the QR page itself counts too: its
+            # host is a new origin without that flag, and its instruction
+            # list ("Zaloguj się do aplikacji mObywatel.") otherwise matched
+            # "Zaloguj się" and was clicked and logged every 0.5s for the
+            # whole wait (seen live 2026-12-09, after a hand-clicked tile).
             if diagnostics and (
                 diagnostics.get("reason") == "stopped"
+                or diagnostics.get("page_host") == "login.mobywatel.gov.pl"
                 or (diagnostics.get("clicked") and diagnostics.get("requested_label") == AUTO_CLICK_TARGETS[0])
             ):
                 reached_target = True

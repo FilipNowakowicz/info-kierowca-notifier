@@ -82,6 +82,10 @@ function __ikw_hasExcludedStructure(el) {
     if (tag.indexOf('expansion') !== -1) continue;
     var className = String(cur.className || '').toLowerCase();
     if (className.indexOf('day__') !== -1 || className.indexOf('exam__') !== -1) continue;
+    // info-kierowca.pl's login chooser tiles sit inside
+    // <nav class="auth-page__left"> (seen live 2026-12-09); without this the
+    // nav rule below hid the "gov.pl" tile and the login stalled on page one.
+    if (className.indexOf('auth-page') !== -1 || className.indexOf('auth-card') !== -1) continue;
 
     if (tag === 'header' || tag === 'footer' || tag === 'nav' || tag === 'app-logo' ||
         tag === 'app-wk-footer' || tag === 'app-wk-language-switcher') {
