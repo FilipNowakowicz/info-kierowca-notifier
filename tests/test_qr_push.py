@@ -3,6 +3,7 @@ import json
 import shutil
 import subprocess
 import unittest
+from contextlib import contextmanager
 from unittest import mock
 
 from info_kierowca_notifier import ntfy_transport
@@ -181,6 +182,33 @@ class SessionQrPushTests(unittest.TestCase):
             outcome = auto_refresh_session.push_qr_code("mobywatel://x", PNG, 1)
         push.assert_not_called()
         self.assertEqual(outcome.kind, ntfy_transport.NOT_CONFIGURED)
+
+
+class CaptureRegistrationTests(unittest.TestCase):
+    def test_registration_socket_stays_open_until_login_finishes(self):
+        events = []
+        target = mock.Mock(id="login")
+        connection = object()
+
+        @contextmanager
+        def socket(_url):
+            events.append("socket opened")
+            try:
+                yield connection
+            finally:
+                events.append("socket closed")
+
+        with mock.patch.object(qr_push.cdp_client, "get_page_target", return_value=target), \
+             mock.patch.object(qr_push.cdp_client, "cdp_socket", side_effect=socket), \
+             mock.patch.object(qr_push.cdp_client, "cdp_call") as call:
+            with qr_push.register_capture("127.0.0.1", 9333, target):
+                call.assert_any_call(
+                    connection, 2, "Page.addScriptToEvaluateOnNewDocument",
+                    {"source": qr_push.QR_CAPTURE_JS},
+                )
+                self.assertEqual(events, ["socket opened"])
+
+        self.assertEqual(events, ["socket opened", "socket closed"])
 
 
 @unittest.skipUnless(shutil.which("node"), "node is required for the in-page capture test")

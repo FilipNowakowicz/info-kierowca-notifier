@@ -26,6 +26,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 
 from info_kierowca_notifier.browser import cdp as cdp_client
 from info_kierowca_notifier.browser.chrome import (
@@ -844,11 +845,6 @@ def main():
             cookies = provider.authenticate()
             password = None
         else:
-            # Best effort: without it the login still works by scanning.
-            try:
-                qr_push.register_capture("127.0.0.1", args.port, login_target)
-            except Exception as exc:
-                log_diagnostic(f"mObywatel code capture not registered: {exc!r}")
             qr_pusher = qr_push.QrLoginPusher(
                 lambda expression: cdp_client.evaluate_in_target(
                     "127.0.0.1", args.port, login_target, expression
@@ -857,18 +853,26 @@ def main():
                 push_qr_exhausted,
                 logger=log_diagnostic,
             )
-            observer_identifier = register_and_navigate(
-                "127.0.0.1", args.port, login_target, args.url, AUTO_CLICK_OBSERVER_JS
-            )
-            provider = auth_providers.MObywatelProvider(lambda: wait_for_cookies(
-                "127.0.0.1", args.port, args.timeout, chrome_proc, target=login_target,
-                should_restart=lambda: relogin_control.restart_requested(
-                    RESTART_REQUEST_FILE, owner
-                ),
-                observer_identifier=observer_identifier,
-                on_tick=qr_pusher.tick,
-            ))
-            cookies = provider.authenticate()
+            with ExitStack() as capture:
+                # Best effort: without it the login still works by scanning.
+                try:
+                    capture.enter_context(
+                        qr_push.register_capture("127.0.0.1", args.port, login_target)
+                    )
+                except Exception as exc:
+                    log_diagnostic(f"mObywatel code capture not registered: {exc!r}")
+                observer_identifier = register_and_navigate(
+                    "127.0.0.1", args.port, login_target, args.url, AUTO_CLICK_OBSERVER_JS
+                )
+                provider = auth_providers.MObywatelProvider(lambda: wait_for_cookies(
+                    "127.0.0.1", args.port, args.timeout, chrome_proc, target=login_target,
+                    should_restart=lambda: relogin_control.restart_requested(
+                        RESTART_REQUEST_FILE, owner
+                    ),
+                    observer_identifier=observer_identifier,
+                    on_tick=qr_pusher.tick,
+                ))
+                cookies = provider.authenticate()
 
         if cookies is None:
             if chrome_proc.poll() is not None:

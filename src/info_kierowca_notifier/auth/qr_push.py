@@ -20,6 +20,7 @@ only to the user's own ntfy topic, like every other push.
 """
 import base64
 import time
+from contextlib import contextmanager
 
 from info_kierowca_notifier.browser import cdp as cdp_client
 
@@ -110,14 +111,17 @@ REFRESH_QR_JS = r"""
 """
 
 
+@contextmanager
 def register_capture(host, port, target):
-    """Install QR_CAPTURE_JS on every future document of ``target``."""
+    """Keep the QR script registered for the duration of a login attempt."""
     current = cdp_client.get_page_target(host, port, target.id)
     with cdp_client.cdp_socket(current.websocket_url) as sock:
         cdp_client.cdp_call(sock, 1, "Page.enable")
         cdp_client.cdp_call(
             sock, 2, "Page.addScriptToEvaluateOnNewDocument", {"source": QR_CAPTURE_JS}
         )
+        # Chromium removes the registration when this CDP connection closes.
+        yield
 
 
 def deep_link(token):
