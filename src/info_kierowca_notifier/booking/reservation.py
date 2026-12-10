@@ -26,7 +26,7 @@ import os
 import subprocess
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from info_kierowca_notifier.browser import cdp as cdp_client
 from info_kierowca_notifier.browser.clicking import (
@@ -635,6 +635,12 @@ class ReservationCreateObserver:
                 out["error_id"] = str(payload.get("id") or "")[:200]
                 out["error_type"] = payload.get("type")
                 out["message"] = _safe_portal_message(payload.get("message"))
+            # Key names only, never values: the body may carry personal data,
+            # and the names are what tells us where the portal puts its
+            # payment deadline.
+            out["response_keys"] = response_key_names(payload)
+            deadline = deadline_from_payload(payload, datetime.now())
+            out["payment_deadline"] = deadline.isoformat() if deadline else None
         except Exception:
             pass
         return out
@@ -743,6 +749,185 @@ def _safe_portal_message(text):
     # A portal error normally contains no secrets, but fail closed if it ever
     # echoes a PKK/profile-like long number.
     return re.sub(r"\b\d{10,}\b", "<redacted-number>", str(text or ""))[:1200]
+
+
+# A created reservation stays unpaid for a limited time before the portal
+# releases it. The deadline is taken from the create response or the step-5
+# page when either names one; otherwise this window from the create click is
+# assumed (the portal's usual 30 minutes, as reported by the user).
+PAYMENT_WINDOW_MINUTES = 30
+PAYMENT_REMINDER_MINUTES = 10
+PAYMENT_URL = "https://info-kierowca.pl/cases"
+# A deadline further out than this is not a payment deadline (an exam date,
+# a validity period) and is ignored.
+_MAX_PAYMENT_WINDOW = timedelta(hours=24)
+_DEADLINE_KEY = re.compile(r"pay|płat|plat|expir|deadline|valid|until|due", re.I)
+
+
+def response_key_names(payload, prefix="", depth=0):
+    """Dotted key names of a JSON value, without any of its values."""
+    names = []
+    if depth > 3:
+        return names
+    if isinstance(payload, dict):
+        for key, value in payload.items():
+            name = prefix + str(key)[:40]
+            names.append(name)
+            names += response_key_names(value, name + ".", depth + 1)
+    elif isinstance(payload, list) and payload:
+        names += response_key_names(payload[0], prefix + "[].", depth + 1)
+    return names[:80]
+
+
+def _parse_portal_datetime(value):
+    """Naive local datetime from an ISO timestamp, or None."""
+    if not isinstance(value, str) or not re.match(r"\s*\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", value):
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    # .NET writes up to 7 fractional digits; Python before 3.11 takes 6.
+    text = re.sub(r"(\.\d{6})\d+", r"\1", text)
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return parsed
+
+
+def _plausible_deadline(candidate, now):
+    return candidate is not None and now < candidate <= now + _MAX_PAYMENT_WINDOW
+
+
+def deadline_from_payload(payload, now, depth=0):
+    """The first near-future timestamp under a payment/expiry-like key."""
+    if depth > 3:
+        return None
+    if isinstance(payload, dict):
+        items = payload.items()
+    elif isinstance(payload, list):
+        items = ((None, value) for value in payload)
+    else:
+        return None
+    for key, value in items:
+        if isinstance(key, str) and _DEADLINE_KEY.search(key):
+            candidate = _parse_portal_datetime(value)
+            if _plausible_deadline(candidate, now):
+                return candidate
+        if isinstance(value, (dict, list)):
+            found = deadline_from_payload(value, now, depth + 1)
+            if found:
+                return found
+    return None
+
+
+def payment_text_js():
+    """Read-only: short page snippets that talk about paying and name a time."""
+    return r"""
+(function() {
+  const body = String(document.body && (document.body.innerText || document.body.textContent) || '')
+    .replace(/\s+/g, ' ');
+  const re = /(?:opłac|oplac|płatno|platno|zapłac|zaplac)[^!?]{0,160}/gi;
+  const out = [];
+  let m;
+  while ((m = re.exec(body)) && out.length < 5) {
+    if (/\d{1,2}:\d{2}|\d+\s*min/i.test(m[0])) out.push(m[0].slice(0, 200));
+  }
+  return out;
+})()
+"""
+
+
+def deadline_from_page_text(snippets, now):
+    """A payment deadline named in step-5 text, or None."""
+    for snippet in snippets or ():
+        text = str(snippet)
+        full = re.search(r"(\d{1,2})[./-](\d{1,2})[./-](\d{4})\D{0,15}?(\d{1,2}):(\d{2})", text)
+        if full:
+            day, month, year, hour, minute = (int(part) for part in full.groups())
+            try:
+                candidate = datetime(year, month, day, hour, minute)
+            except ValueError:
+                candidate = None
+            if _plausible_deadline(candidate, now):
+                return candidate
+        minutes = re.search(r"(\d{1,4})\s*min", text, re.I)
+        if minutes and 1 <= int(minutes.group(1)) <= _MAX_PAYMENT_WINDOW.total_seconds() // 60:
+            return now + timedelta(minutes=int(minutes.group(1)))
+        clock = re.search(r"\b(?:do|przed)\s+(?:godz(?:iny)?\.?\s*)?(\d{1,2}):(\d{2})", text, re.I)
+        if clock and int(clock.group(1)) < 24 and int(clock.group(2)) < 60:
+            candidate = now.replace(hour=int(clock.group(1)), minute=int(clock.group(2)),
+                                    second=0, microsecond=0)
+            if candidate <= now:
+                candidate += timedelta(days=1)
+            if _plausible_deadline(candidate, now):
+                return candidate
+    return None
+
+
+def resolve_payment_deadline(api_result, page_snippets, created_at):
+    """Return (deadline, source): portal_api, portal_page or assumed."""
+    raw = api_result.get("payment_deadline") if isinstance(api_result, dict) else None
+    from_api = _parse_portal_datetime(raw) if raw else None
+    if _plausible_deadline(from_api, created_at):
+        return from_api, "portal_api"
+    from_page = deadline_from_page_text(page_snippets, created_at)
+    if from_page:
+        return from_page, "portal_page"
+    return created_at + timedelta(minutes=PAYMENT_WINDOW_MINUTES), "assumed"
+
+
+def read_payment_text(host, port, target=None):
+    """Best-effort: payment snippets from the open page, [] on any failure."""
+    try:
+        result = cdp_client.evaluate_in_page(host, port, payment_text_js(), target=target)
+    except Exception:
+        return []
+    return [str(item)[:200] for item in result] if isinstance(result, list) else []
+
+
+def reservation_created_message(exam_label, date_str, time_str, center, deadline, source,
+                                now, ui_confirmed=True):
+    """Title and body of the "reserved, pay by ..." push."""
+    minutes_left = max(0, int((deadline - now).total_seconds() // 60))
+    title = f"info-kierowca: RESERVED - pay by {deadline:%H:%M}"
+    lines = [
+        f"Reserved: {exam_label}, {date_str} at {time_str}, {center}.",
+        f"Pay by {deadline:%H:%M} ({minutes_left} min left), "
+        "otherwise the portal releases the reservation.",
+    ]
+    if source == "assumed":
+        lines.append(f"The portal named no deadline; {PAYMENT_WINDOW_MINUTES} min from booking assumed.")
+    if not ui_confirmed:
+        lines.append("The portal accepted it, but the confirmation screen was not seen: check it.")
+    lines.append("Pay in the open browser or on info-kierowca.pl. "
+                 "Your previous booking is not cancelled.")
+    return title, "\n".join(lines)
+
+
+def remind_before_deadline(topic, deadline, exam_label, date_str, time_str,
+                           sleep=time.sleep, now=datetime.now):
+    """Sleep until shortly before the deadline, then push one reminder.
+
+    Runs in the detached helper after the reservation exists; nothing else
+    waits on it. Returns whether a reminder was sent.
+    """
+    wait = (deadline - timedelta(minutes=PAYMENT_REMINDER_MINUTES) - now()).total_seconds()
+    if wait <= 0:
+        return False
+    print(f"Payment reminder scheduled for {deadline - timedelta(minutes=PAYMENT_REMINDER_MINUTES):%H:%M}.")
+    sleep(wait)
+    push_ntfy(
+        topic,
+        f"info-kierowca: {PAYMENT_REMINDER_MINUTES} min left to pay",
+        f"The reservation {exam_label}, {date_str} at {time_str} is released at "
+        f"{deadline:%H:%M} unless it is paid. Ignore this if you have paid already.",
+        priority="high",
+        click=PAYMENT_URL,
+    )
+    return True
 
 
 def observe_post_create(host, port, timeout=10, target=None):
@@ -917,7 +1102,7 @@ def read_config():
         return {}
 
 
-def push_ntfy(topic, title, message, priority="default"):
+def push_ntfy(topic, title, message, priority="default", click=None):
     """Send a plain ntfy notification through the shared safe transport.
 
     Used only for the handful of outcomes in try_select_target_slot() tied
@@ -927,7 +1112,7 @@ def push_ntfy(topic, title, message, priority="default"):
     browser ever opened and whose own failures are logged but not worth a
     second, separate alert.
     """
-    outcome = ntfy_transport.push_ntfy(topic, title, message, priority=priority)
+    outcome = ntfy_transport.push_ntfy(topic, title, message, priority=priority, click=click)
     if not outcome.ok:
         print("Couldn't send push notification (reason={}).".format(outcome.kind))
     return outcome
@@ -1902,6 +2087,7 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
         print(f"RESERVATION_DIAG create_observer=unavailable error={repr(exc)[:240]}")
 
     result = click_confirm_once(host, port, "Zapisz i przejdź dalej", target=page_target)
+    created_at = datetime.now()
     if result is None:
         if api_observer:
             api_observer.stop()
@@ -1920,6 +2106,8 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
     if isinstance(api_result, dict) and api_result.get("status") is not None:
         print("RESERVATION_DIAG create_request=sent")
         print(f"RESERVATION_DIAG create_http_status={api_result.get('status')}")
+        if api_result.get("response_keys"):
+            print(f"RESERVATION_DIAG create_response_keys={','.join(api_result['response_keys'])}")
         if api_result.get("ok"):
             print("RESERVATION_DIAG create_result=api_success")
         else:
@@ -1944,27 +2132,35 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
     message = _safe_portal_message(outcome.get("message")) if isinstance(outcome, dict) else ""
     api_error = isinstance(api_result, dict) and api_result.get("status") is not None and not api_result.get("ok")
     api_success = isinstance(api_result, dict) and api_result.get("ok") is True
+    topic = read_config().get("ntfy_topic")
+    if not api_error and (status == "step5_reached" or api_success):
+        ui_confirmed = status == "step5_reached"
+        if ui_confirmed:
+            print("RESERVATION_DIAG create_result=step5_reached")
+            print("Portal advanced to step 5 (Potwierdzenie). The browser is left open for payment.")
+        else:
+            print("RESERVATION_DIAG create_result=api_success_ui_unverified")
+            print("Portal API accepted the reservation-create request, but step 5 was not observed within 10 seconds.")
+        deadline, source = resolve_payment_deadline(
+            api_result, read_payment_text(host, port, page_target), created_at
+        )
+        print(f"RESERVATION_DIAG payment_deadline={deadline.isoformat(timespec='minutes')} source={source}")
+        # The reservation now exists: stop the next poll from chasing anything
+        # that is not earlier than it, and mark the gate with the outcome.
+        record_confirm_cooldown("CREATED")
+        update_current_slot_date(dt.date().isoformat())
+        push_title, push_message = reservation_created_message(
+            exam_label, date_str, time_str, center, deadline, source,
+            datetime.now(), ui_confirmed=ui_confirmed,
+        )
+        push_ntfy(topic, push_title, push_message, priority="urgent", click=PAYMENT_URL)
+        remind_before_deadline(topic, deadline, exam_label, date_str, time_str)
+        return
     if api_error:
         api_message = _safe_portal_message(api_result.get("message"))
         print("Portal API rejected the reservation-create request; no further action was taken.")
         push_title = "info-kierowca: reservation create rejected"
         push_message = f"Portal rejected the create request: {api_message or ('HTTP ' + str(api_result.get('status')))}"
-    elif status == "step5_reached":
-        print("RESERVATION_DIAG create_result=step5_reached")
-        print("Portal advanced to step 5 (Potwierdzenie). The browser is left open for confirmation/payment.")
-        push_title = "info-kierowca: reservation created — payment/review required"
-        push_message = (
-            f"Portal advanced to confirmation after submitting {exam_label} at {date_str}, {time_str}. "
-            "Check the open browser and complete any required confirmation/payment."
-        )
-    elif api_success:
-        print("RESERVATION_DIAG create_result=api_success_ui_unverified")
-        print("Portal API accepted the reservation-create request, but step 5 was not observed within 10 seconds.")
-        push_title = "info-kierowca: reservation accepted — verify browser"
-        push_message = (
-            f"Portal API accepted the create request for {exam_label} at {date_str}, {time_str}, "
-            "but the confirmation screen was not observed. Check the open browser before taking further action."
-        )
     elif status == "portal_message":
         print("RESERVATION_DIAG create_result=portal_message")
         print(f"RESERVATION_DIAG portal_message={message!r}")
@@ -1979,7 +2175,6 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
             f"Clicked create for {exam_label} at {date_str}, {time_str}, but the portal result could not be verified. "
             "Check the open browser before taking any further action."
         )
-    topic = read_config().get("ntfy_topic")
     push_ntfy(topic, push_title, push_message, priority="urgent")
 
 

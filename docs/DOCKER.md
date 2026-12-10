@@ -10,9 +10,11 @@ What it does not do:
 - It cannot renew an mObywatel session by itself. When the session expires you
   get a push (if alerts are on) and log in again through the login screen viewer.
   Monitoring is paused until then.
-- Automatic reservation is off in the container. The Settings toggles for it are
-  hidden, and existing `auto_open_browser`, `auto_select_slot` and
-  `auto_confirm_reschedule` values are ignored. **Open browser** still opens a logged-in browser on the login screen.
+- Automatic reservation works the same as outside the container and is
+  controlled by the same Settings toggles. Its Chromium runs on the virtual
+  screen, so you can watch it, and finish the payment, in the login screen
+  viewer. **Open browser** opens a logged-in browser there regardless of the
+  `auto_open_browser` toggle.
 - Profil Zaufany automatic login needs a secure keyring and a paired Google
   Messages profile, which the image does not provide, so only mObywatel is
   offered. Never put
