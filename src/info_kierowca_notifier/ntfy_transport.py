@@ -117,17 +117,6 @@ def _push_ntfy_only(
     list of ntfy action dicts, sent in ntfy's JSON header form so URLs
     containing commas or semicolons need no escaping.
     """
-    if not (alarm and alarm_transport.configured()):
-        return _push_ntfy_only(topic, title, message, priority, tags, click=click, timeout=timeout)
-    alarm_ok, alarm_detail = alarm_transport.send(title, message, click=click, timeout=timeout)
-    if not topic:
-        return NotificationOutcome(SUCCESS if alarm_ok else NETWORK_ERROR, alarm_detail)
-    outcome = _push_ntfy_only(topic, title, message, priority, tags, click=click, timeout=timeout)
-    kind = SUCCESS if (alarm_ok or outcome.ok) else outcome.kind
-    return NotificationOutcome(kind, f"{alarm_detail} ntfy: {outcome.detail}", outcome.http_status)
-
-
-def _push_ntfy_only(topic, title, message, priority, tags, *, click=None, timeout=DEFAULT_TIMEOUT):
     if not topic:
         return NotificationOutcome(NOT_CONFIGURED, "No notification topic is configured.")
 

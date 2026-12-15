@@ -45,6 +45,21 @@ class AlarmTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertNotIn("app-token", detail)
 
+    def test_telegram_and_the_alarm_both_get_the_reservation_push(self):
+        from info_kierowca_notifier import telegram_transport
+        env = dict(ALARM_ENV, **{telegram_transport.TOKEN_ENV: "1:t", telegram_transport.CHAT_ID_ENV: "42"})
+        down = ntfy_transport.NotificationOutcome(ntfy_transport.NETWORK_ERROR, "down")
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(telegram_transport, "send", return_value=(False, "tg down")) as tg, \
+                mock.patch.object(alarm_transport, "send", return_value=(True, "rang")) as ring, \
+                mock.patch.object(ntfy_transport, "_push_ntfy_only", return_value=down):
+            outcome = ntfy_transport.push_ntfy("topic", "RESERVED", "pay", alarm=True)
+            plain = ntfy_transport.push_ntfy("topic", "Slot", "x")
+        self.assertTrue(outcome.ok)
+        self.assertEqual(tg.call_count, 2)
+        ring.assert_called_once()
+        self.assertFalse(plain.ok)
+
     def test_only_the_reservation_push_rings_and_counts_as_delivered(self):
         with mock.patch.dict(os.environ, ALARM_ENV), \
                 mock.patch.object(alarm_transport, "send", return_value=(True, "rang")) as ring, \
