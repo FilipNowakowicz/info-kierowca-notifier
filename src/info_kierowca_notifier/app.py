@@ -801,7 +801,14 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
             AppHandler.logger.info("outcome=pz_sms_rejected detail=unauthorized")
             self._send_json(401, {"ok": False, "error": "Unauthorized."})
             return
-        length = int(self.headers.get("Content-Length", 0) or 0)
+        try:
+            length = int(self.headers.get("Content-Length", 0) or 0)
+        except ValueError:
+            length = -1
+        if length < 0:
+            # rfile.read(-1) would read until the client closes the socket.
+            self._send_json(400, {"ok": False, "error": "Bad Content-Length."})
+            return
         if length > sms_webhook.MAX_BODY_BYTES:
             self._send_json(413, {"ok": False, "error": "Too large."})
             return

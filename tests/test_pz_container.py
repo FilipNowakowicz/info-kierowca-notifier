@@ -202,6 +202,17 @@ class ContainerAppTests(unittest.TestCase):
             self.assertEqual(self.post_raw("/pz-sms/" + TOKEN, b""), 422)
         self.assertNotIn(TOKEN, repr(app.AppHandler.logger.mock_calls))
 
+    def test_a_negative_or_garbled_content_length_is_refused_without_reading(self):
+        for length in ("-1", "abc"):
+            handler = make_handler(app.AppHandler, "/pz-sms/" + TOKEN, {
+                "Host": GOOD_HOST, "Content-Type": "text/plain", "Content-Length": length,
+            })
+            handler.rfile = mock.Mock()
+            with mock.patch.dict(os.environ, WEBHOOK_ENV):
+                handler.do_POST()
+            self.assertEqual(handler.sent[-1][0], 400)
+            handler.rfile.read.assert_not_called()
+
     def test_body_text_extraction(self):
         self.assertEqual(sms_webhook.text_from_body(b'{"text": "abc"}'), "abc")
         self.assertEqual(sms_webhook.text_from_body("Kod: 1".encode()), "Kod: 1")
