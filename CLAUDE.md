@@ -158,10 +158,11 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
 - `Dockerfile`, `compose.yaml`, `docker/` — the container for always-on servers (`docs/DOCKER.md`):
   the same app plus Xvfb, x11vnc and noVNC for the mObywatel login. `paths.SERVICE_MODE`
   (`INFO_KIEROWCA_SERVICE=1`, set by the image) turns off what can't work there: Profil Zaufany,
-  Quit, `systemd-run`. Automatic booking does run there (2026-12-10, by user request): its
-  Chromium is headed on the Xvfb screen the noVNC viewer shows, and it follows the same
+  Quit, `systemd-run`. Automatic booking does run there (maintainer sign-off 2026-12-15, #130):
+  its Chromium is headed on the Xvfb screen the noVNC viewer shows, and it follows the same
   `auto_open_browser`/`auto_select_slot`/`auto_confirm_reschedule` toggles; only the manual
-  Open browser button ignores `auto_open_browser` in the container. `docker/entrypoint.sh` deletes leftover PID lock files
+  Open browser button ignores `auto_open_browser` in the container. `docker/entrypoint.sh`
+  deletes leftover PID lock files
   (Xvfb, relogin, Chromium) on start: a hard kill skips its cleanup, PIDs repeat in the next
   container, and Xvfb then refused to start on every restart. The `docker` CI job covers that.
 - `tools/pull_session_cookies.py` — pulls session cookies from a running Chrome via remote-debugging
@@ -451,16 +452,20 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   step 4's "Zapisz i przejdź dalej" once via `click_confirm_once()`, which makes the portal itself
   POST `Reservations/create` — **a new reservation; the existing booking is not cancelled**, and
   the browser is left open for any confirmation/payment. When the create API answers 2xx or step 5
-  appears, the helper treats the reservation as created (2026-12-10, by user request): it writes the
-  slot's date to `current_slot_date` (the reservation path never did, so after the 15-minute gate a
-  later-but-still-earlier-than-the-old-date slot could be booked again), pushes "RESERVED - pay by
-  HH:MM" with a Click link to `/cases`, then sleeps in the detached helper and pushes one reminder
-  `PAYMENT_REMINDER_MINUTES` before the deadline. The deadline comes from the create response
-  (`deadline_from_payload()`: a near-future timestamp under a pay/expiry-like key), else from step-5
-  text (`payment_text_js()`), else `PAYMENT_WINDOW_MINUTES` (30, as reported by the user — **not
-  confirmed live**) from the click. `RESERVATION_DIAG create_response_keys=` logs the response's key
-  names, never values, so the first live run shows where the portal really puts the deadline.
-  Steps 2, 3 and 4 share that button label,
+  appears (maintainer sign-off 2026-12-15, #130), the helper first re-reads
+  `GET Reservations/{id}` for about 45s (`confirm_reservation_state()`): the portal was seen live
+  cancelling a just-created reservation seconds later ("Brak miejsc na wybranym egzaminie"). If it
+  is cancelled, it pushes that and leaves `current_slot_date` alone. Otherwise it writes the slot's
+  date to `current_slot_date` (so after the 15-minute gate only a strictly earlier slot can be
+  booked on top), pushes "RESERVED - pay by HH:MM" with a Click link to `/cases`, then sleeps in
+  the detached helper and pushes one reminder `PAYMENT_REMINDER_MINUTES` before the deadline,
+  re-checking the status first and restoring the previous date on a late cancellation. The deadline
+  comes from the create response (`deadline_from_payload()`: a near-future timestamp under a
+  pay/expiry-like key), else from step-5 text (`payment_text_js()`), else `PAYMENT_WINDOW_MINUTES`
+  (30, as reported by the contributor — **not confirmed live**) from the click.
+  `RESERVATION_DIAG create_response_keys=` logs the response's key names, never values, so the
+  first live run shows where the portal really puts the deadline. Steps 2, 3 and 4 share that
+  button label,
   so every click before the final one goes through `_poll_until_truthy(..., strict=True)`: a CDP
   exception means "outcome unknown" and the flow stops instead of retrying, because a retried
   step-3 click could land on step 4. Developed and live-tested by a contributor (dragon791,
