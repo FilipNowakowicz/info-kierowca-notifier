@@ -67,12 +67,12 @@ def header_value(text):
     return Header(text, "utf-8").encode(linesep=" ")
 
 
-def push_ntfy(topic, title, message, priority="default", tags=None, *, timeout=DEFAULT_TIMEOUT):
+def push_ntfy(topic, title, message, priority="default", tags=None, *, click=None, timeout=DEFAULT_TIMEOUT):
     """Send one notification and return its verified delivery outcome.
 
     A successful outcome requires a 2xx HTTP response. TLS failures fail
     closed through :mod:`tls_transport`; this function never retries with a
-    permissive context.
+    permissive context. ``click`` is the URL a tap on the notification opens.
     """
     if not topic:
         return NotificationOutcome(NOT_CONFIGURED, "No notification topic is configured.")
@@ -80,6 +80,8 @@ def push_ntfy(topic, title, message, priority="default", tags=None, *, timeout=D
     headers = {"Title": header_value(title), "Priority": priority}
     if tags:
         headers["Tags"] = header_value(",".join(tags))
+    if click:
+        headers["Click"] = click
     request = urllib.request.Request(
         f"{NTFY_URL}/{topic}", data=message.encode("utf-8"), headers=headers, method="POST"
     )

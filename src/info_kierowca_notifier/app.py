@@ -92,10 +92,11 @@ EXAM_TYPE_CHOICES = ("Theoretical", "Practice")
 DASHBOARD_PAGE = dashboard_server.PAGE.replace("</body>", TOOLBAR_HTML + "</body>")
 
 
-# What the container can't do (docs/DOCKER.md): automatic booking, Profil
-# Zaufany (no keyring), and Quit (the restart policy starts it again).
+# What the container can't do (docs/DOCKER.md): Profil Zaufany (no keyring)
+# and Quit (the restart policy starts it again). Automatic booking does work
+# there: its Chromium runs on the Xvfb screen the login viewer shows.
 SERVICE_MODE_HTML = """<style>
-  #booking-controls, #ikw-quit-btn, .methods, #login-lead { display: none; }
+  #ikw-quit-btn, .methods, #login-lead { display: none; }
 </style>
 <script>
   if (typeof setMethod === 'function') setMethod('mobywatel');

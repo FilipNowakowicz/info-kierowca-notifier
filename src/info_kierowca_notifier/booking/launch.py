@@ -137,9 +137,11 @@ def trigger_open_browser(logger, config, auto_click=True, target_hit=None):
     is fragile rather than useful; if one's already open that's already the
     outcome a caller wants.
     """
-    # The container never starts the automatic flow, and its Settings hide the
-    # auto_open_browser toggle, so there that value must not block the button.
-    disabled = auto_click if SERVICE_MODE else not config.get("auto_open_browser", True)
+    # The automatic flow follows auto_open_browser everywhere, the container
+    # included: its Chromium runs headed on the Xvfb screen and the user can
+    # watch it through the login viewer. The container's manual Open browser
+    # button is the one exception: it never depended on that toggle there.
+    disabled = not config.get("auto_open_browser", True) and (auto_click or not SERVICE_MODE)
     if disabled:
         return TRIGGER_DISABLED
     if not chrome.chrome_available():

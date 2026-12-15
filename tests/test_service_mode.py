@@ -10,7 +10,7 @@ from info_kierowca_notifier.booking import launch
 
 
 class ServiceModeTests(unittest.TestCase):
-    def test_automatic_booking_is_disabled_even_with_an_existing_config(self):
+    def test_automatic_booking_runs_in_the_container_when_enabled(self):
         config = {
             "auto_open_browser": True,
             "auto_select_slot": True,
@@ -18,10 +18,23 @@ class ServiceModeTests(unittest.TestCase):
         }
         with (
             patch.object(launch, "SERVICE_MODE", True),
+            patch.object(launch.chrome, "chrome_available", return_value=False) as browser,
+        ):
+            outcome = launch.trigger_open_browser(Mock(), config)
+        self.assertEqual(outcome, launch.TRIGGER_NO_BROWSER)
+        browser.assert_called_once()
+
+    def test_automatic_booking_still_follows_auto_open_browser_in_the_container(self):
+        with (
+            patch.object(launch, "SERVICE_MODE", True),
             patch.object(launch.chrome, "chrome_available") as browser,
         ):
-            self.assertEqual(launch.trigger_open_browser(Mock(), config), launch.TRIGGER_DISABLED)
+            outcome = launch.trigger_open_browser(Mock(), {"auto_open_browser": False})
+        self.assertEqual(outcome, launch.TRIGGER_DISABLED)
         browser.assert_not_called()
+
+    def test_booking_controls_are_shown_in_the_container(self):
+        self.assertNotIn("#booking-controls", app.SERVICE_MODE_HTML)
 
     def test_manual_open_browser_stays_available(self):
         with (
@@ -46,7 +59,7 @@ class ServiceModeTests(unittest.TestCase):
         pages = {
             "dashboard": (lambda: app.for_service_mode(app.DASHBOARD_PAGE), 'id="ikw-quit-btn"'),
             "login": (lambda: app.for_service_mode(app.LOGIN_PAGE), 'class="methods"'),
-            "settings": (lambda: app.render_wizard().decode(), 'id="booking-controls"'),
+            "settings": (lambda: app.render_wizard().decode(), app.PZ_OPTION),
         }
         for name, (render, hidden_element) in pages.items():
             with self.subTest(page=name):
