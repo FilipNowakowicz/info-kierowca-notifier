@@ -76,6 +76,30 @@ neither is logged. Check it with a test message: lock the phone, send yourself
 an SMS in that format, and `docker compose logs notifier | grep pz_sms`
 should show `pz_sms_received` (a later login ignores it as stale).
 
+## Telegram notifications (optional)
+
+Some hosts cannot open HTTPS to ntfy.sh. Every push (slot alerts, the
+mObywatel login code, the reservation result) can also go to Telegram:
+
+1. Create a bot with @BotFather and copy its token.
+2. Send your bot `/start`, then get your numeric user id (for example from
+   @userinfobot).
+3. Put both in `.env` next to `compose.yaml`, then `docker compose up -d`:
+
+   ```sh
+   INFO_KIEROWCA_TELEGRAM_BOT_TOKEN=123456:ABC...
+   INFO_KIEROWCA_TELEGRAM_CHAT_ID=123456789
+   ```
+
+The login code arrives as the QR image with an **Open mObywatel** button and
+the code hidden under it. The button opens the dashboard's `/mobywatel` page,
+which hands the current code to the app, so it needs the phone on the VPN the
+dashboard uses (the first `INFO_KIEROWCA_ALLOWED_HOSTS` name, over https; set
+`INFO_KIEROWCA_DASHBOARD_URL` if yours differs). As a backup, tap the hidden
+code to reveal it, tap again to copy, and paste it in mObywatel under Kod QR. ntfy keeps working
+alongside when its topic is set. The token stays out of `config.json` and the
+Settings page; keep `.env` private (`chmod 600 .env`).
+
 ## Start
 
 ```sh
@@ -110,7 +134,15 @@ docker compose exec notifier cat /home/notifier/.config/info-kierowca-notifier/v
 When a session expires later, open the viewer again; the app starts a new login
 there by itself. **Settings → Get new session now** starts one by hand.
 
-You need to be able to scan the QR code shown in the viewer. With one phone that
+With an ntfy topic set and **Settings → relogin phone alerts** on, the app also
+sends each mObywatel login code to your phone. Tap the notification to open the
+mObywatel app on that login and confirm it; no viewer and no scanning needed.
+The QR image is attached for scanning from another screen. A code is valid for
+five minutes; the app fetches and sends a fresh one when it expires, up to six
+codes (half an hour) per login. After that, use **Settings → Get new session
+now**.
+
+Without the push, you need to be able to scan the QR code shown in the viewer. With one phone that
 usually means showing the viewer on a second screen. If the login page offers a
 numeric code instead of, or next to, the QR code, the mObywatel app can take that
 code, so a single phone may be enough. This depends on the government login page.
