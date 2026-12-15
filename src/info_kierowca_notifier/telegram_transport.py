@@ -2,7 +2,7 @@
 
 Added 2026-12-10 by user request: the VPS the container runs on cannot open
 HTTPS to ntfy.sh (the TLS handshake to that name stalls, while plain HTTP to
-it and HTTPS to api.telegram.org both work), so mObywatel login codes and
+it and HTTPS to api.telegram.org both work), so mObywatel login reminders and
 slot/reservation alerts never arrived.
 
 Configured only through the environment, so the bot token never lands in
@@ -22,7 +22,6 @@ import json
 import os
 import urllib.error
 import urllib.request
-import uuid
 
 from info_kierowca_notifier import tls_transport
 
@@ -31,9 +30,8 @@ API_URL = "https://api.telegram.org"
 TOKEN_ENV = "INFO_KIEROWCA_TELEGRAM_BOT_TOKEN"
 CHAT_ID_ENV = "INFO_KIEROWCA_TELEGRAM_CHAT_ID"
 DEFAULT_TIMEOUT = 15
-# Telegram's limits: 4096 characters for a message, 1024 for a photo caption.
+# Telegram's limit is 4096 characters for a message.
 MAX_TEXT = 4000
-MAX_CAPTION = 1000
 
 
 def credentials(environ=None):
@@ -50,23 +48,16 @@ def configured(environ=None):
     return credentials(environ) is not None
 
 
-def format_text(title, message, copy_text=None, limit=MAX_TEXT):
-    """HTML message: bold title, body, and optional hidden copyable text.
-
-    ``copy_text`` (the login code) sits under a spoiler: tapping reveals it,
-    tapping the revealed code copies it.
-    """
+def format_text(title, message, limit=MAX_TEXT):
+    """HTML message: bold title, then the body."""
     parts = [f"<b>{html.escape(title)}</b>"]
     if message:
         parts.append(html.escape(message))
-    if copy_text:
-        parts.append(f"<tg-spoiler><code>{html.escape(copy_text)}</code></tg-spoiler>")
     text = "\n\n".join(parts)
     if len(text) <= limit:
         return text
-    # Never cut inside a tag: drop the body rather than the copyable code.
-    short = "\n\n".join(p for p in (parts[0], parts[-1] if copy_text else "") if p)
-    return short if len(short) <= limit else html.escape(title)[:limit]
+    # Never cut inside a tag: drop the body rather than the title.
+    return parts[0] if len(parts[0]) <= limit else html.escape(title)[:limit]
 
 
 def _button(click, button=None):
@@ -78,30 +69,8 @@ def _button(click, button=None):
     return None
 
 
-def _multipart(fields, file_field, filename, content, content_type):
-    boundary = uuid.uuid4().hex
-    lines = []
-    for name, value in fields.items():
-        lines += [
-            f"--{boundary}".encode(),
-            f'Content-Disposition: form-data; name="{name}"'.encode(),
-            b"",
-            str(value).encode("utf-8"),
-        ]
-    lines += [
-        f"--{boundary}".encode(),
-        f'Content-Disposition: form-data; name="{file_field}"; filename="{filename}"'.encode(),
-        f"Content-Type: {content_type}".encode(),
-        b"",
-        content,
-        f"--{boundary}--".encode(),
-        b"",
-    ]
-    return b"\r\n".join(lines), f"multipart/form-data; boundary={boundary}"
-
-
-def send(title, message, *, priority="default", click=None, attachment=None,
-         copy_text=None, button=None, timeout=DEFAULT_TIMEOUT, environ=None):
+def send(title, message, *, priority="default", click=None, button=None,
+         timeout=DEFAULT_TIMEOUT, environ=None):
     """Send one Telegram message. Returns (ok, detail); detail is log-safe."""
     creds = credentials(environ)
     if creds is None:
@@ -113,19 +82,11 @@ def send(title, message, *, priority="default", click=None, attachment=None,
     markup = _button(click, button)
     if markup:
         fields["reply_markup"] = markup
-    if attachment is not None:
-        fields["caption"] = format_text(title, message, copy_text, MAX_CAPTION)
-        form = {k: (json.dumps(v) if isinstance(v, (dict, bool)) else v) for k, v in fields.items()}
-        body, content_type = _multipart(form, "photo", "image.png", attachment, "image/png")
-        method = "sendPhoto"
-    else:
-        fields["text"] = format_text(title, message, copy_text)
-        fields["disable_web_page_preview"] = True
-        body, content_type = json.dumps(fields).encode("utf-8"), "application/json"
-        method = "sendMessage"
+    fields["text"] = format_text(title, message)
+    fields["disable_web_page_preview"] = True
     request = urllib.request.Request(
-        f"{API_URL}/bot{token}/{method}", data=body,
-        headers={"Content-Type": content_type}, method="POST",
+        f"{API_URL}/bot{token}/sendMessage", data=json.dumps(fields).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST",
     )
     try:
         with tls_transport.urlopen(request, timeout=timeout) as response:

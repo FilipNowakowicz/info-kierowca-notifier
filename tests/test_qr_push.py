@@ -1,9 +1,11 @@
-import base64
 import json
+import os
+import tempfile
 import shutil
 import subprocess
 import unittest
 from contextlib import contextmanager
+from pathlib import Path
 from unittest import mock
 
 from info_kierowca_notifier import ntfy_transport
@@ -12,8 +14,8 @@ from info_kierowca_notifier.auth import session as auto_refresh_session
 
 
 TOKEN = "8;D;1;;;9216;;9d9ae9eb-d866-49e9-81d9-cb49c6976296;1796800631;1796800931;prod-a6;0;3;;"
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
-DATA_URL = "data:image/png;base64," + base64.b64encode(PNG).decode()
+DATA_URL = "data:image/png;base64,iVBORw0KGgo="
+PAGE_URL = "https://box.tail.ts.net/mobywatel"
 
 
 class _Response:
@@ -36,13 +38,13 @@ class DeepLinkTests(unittest.TestCase):
         for token in ("", None, "a b", "zażółć", "x" * 513, "line\nbreak"):
             self.assertIsNone(qr_push.deep_link(token), token)
 
-    def test_decode_image_accepts_only_png_data_urls(self):
-        self.assertEqual(qr_push.decode_image(DATA_URL), PNG)
-        self.assertIsNone(qr_push.decode_image("data:image/png;base64,!!!"))
-        self.assertIsNone(qr_push.decode_image("https://example.invalid/qr.png"))
-        self.assertIsNone(
-            qr_push.decode_image("data:image/png;base64," + base64.b64encode(b"GIF89a").decode())
-        )
+    def test_only_the_container_with_a_reachable_dashboard_pushes_logins(self):
+        vpn = {"INFO_KIEROWCA_ALLOWED_HOSTS": "box.tail.ts.net"}
+        self.assertTrue(qr_push.enabled(vpn, service_mode=True))
+        # Desktop: the QR is on the user's own screen; nothing changes there.
+        self.assertFalse(qr_push.enabled(vpn, service_mode=False))
+        # Container without a name the phone can reach: no push at all.
+        self.assertFalse(qr_push.enabled({}, service_mode=True))
 
 
 class FakePage:
@@ -56,7 +58,7 @@ class FakePage:
         if self.fail:
             raise ConnectionError("mid-navigation")
         if expression == qr_push.READ_QR_JS:
-            return {"token": self.token, "image": DATA_URL} if self.token else None
+            return {"token": self.token} if self.token else None
         if expression == qr_push.REFRESH_QR_JS:
             self.refresh_clicks += 1
             return self.expired
@@ -75,7 +77,7 @@ class QrLoginPusherTests(unittest.TestCase):
 
         self.pusher = qr_push.QrLoginPusher(
             self.page.evaluate,
-            lambda link, image, number: self.pushed.append((link, image, number)),
+            lambda link, number: self.pushed.append((link, number)),
             push_exhausted,
             clock=lambda: self.now,
             max_codes=2,
@@ -91,7 +93,7 @@ class QrLoginPusherTests(unittest.TestCase):
         self.page.token = TOKEN
         for _ in range(5):
             self.pusher.tick()
-        self.assertEqual(self.pushed, [(qr_push.DEEP_LINK_PREFIX + TOKEN, PNG, 1)])
+        self.assertEqual(self.pushed, [(qr_push.DEEP_LINK_PREFIX + TOKEN, 1)])
         self.assertEqual(self.page.refresh_clicks, 0)
 
     def test_expired_codes_are_refreshed_until_the_cap(self):
@@ -105,7 +107,7 @@ class QrLoginPusherTests(unittest.TestCase):
         self.page.token = TOKEN + "2"
         self.page.expired = False
         self.pusher.tick()
-        self.assertEqual([number for _, _, number in self.pushed], [1, 2])
+        self.assertEqual([number for _, number in self.pushed], [1, 2])
 
         self.now += qr_push.QR_LIFETIME_SECONDS + qr_push.REFRESH_GRACE_SECONDS
         self.pusher.tick()
@@ -125,26 +127,21 @@ class QrLoginPusherTests(unittest.TestCase):
         self.assertEqual(self.page.refresh_clicks, 2)
 
 
-class AttachmentTransportTests(unittest.TestCase):
-    def test_attachment_click_and_actions_are_sent(self):
-        link = qr_push.DEEP_LINK_PREFIX + TOKEN
-        actions = [{"action": "view", "label": "Open mObywatel", "url": link}]
+class TransportTests(unittest.TestCase):
+    def test_click_and_actions_are_sent(self):
+        actions = [{"action": "view", "label": "Open mObywatel", "url": PAGE_URL}]
         with mock.patch(
             "info_kierowca_notifier.ntfy_transport.tls_transport.urlopen",
             return_value=_Response(),
         ) as urlopen:
             outcome = ntfy_transport.push_ntfy(
-                "private-topic", "Title", "Tap — teraz", click=link, actions=actions,
-                attachment=PNG, filename="qr.png",
+                "private-topic", "Title", "Tap — teraz", click=PAGE_URL, actions=actions,
             )
         self.assertTrue(outcome.ok)
         request = urlopen.call_args.args[0]
-        self.assertEqual(request.get_method(), "PUT")
-        self.assertEqual(request.data, PNG)
-        self.assertEqual(request.get_header("Filename"), "qr.png")
-        self.assertEqual(request.get_header("Click"), link)
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.get_header("Click"), PAGE_URL)
         self.assertEqual(json.loads(request.get_header("Actions")), actions)
-        self.assertTrue(request.get_header("Message").startswith("=?utf-8?"))
 
     def test_plain_pushes_are_unchanged(self):
         with mock.patch(
@@ -155,33 +152,57 @@ class AttachmentTransportTests(unittest.TestCase):
         request = urlopen.call_args.args[0]
         self.assertEqual(request.get_method(), "POST")
         self.assertEqual(request.data, b"Body")
-        for header in ("Click", "Actions", "Filename", "Message"):
+        for header in ("Click", "Actions"):
             self.assertIsNone(request.get_header(header))
 
 
 class SessionQrPushTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.code_file = Path(directory.name) / "mobywatel-code.json"
+        for patcher in (
+            mock.patch.object(auto_refresh_session, "MOBYWATEL_CODE_FILE", self.code_file),
+            mock.patch.dict(os.environ, {"INFO_KIEROWCA_DASHBOARD_URL": "https://box.tail.ts.net"}),
+            mock.patch.object(auto_refresh_session.telegram_transport, "configured", return_value=False),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def _config(self, **values):
         config_file = mock.Mock()
         config_file.read_text.return_value = json.dumps(values)
         return mock.patch.object(auto_refresh_session, "CONFIG_FILE", config_file)
 
-    def test_code_push_goes_to_the_configured_topic(self):
+    def test_the_push_links_to_the_dashboard_and_never_carries_the_code(self):
         with self._config(ntfy_topic="private-topic"), mock.patch.object(
             auto_refresh_session.ntfy_transport, "push_ntfy"
         ) as push:
-            auto_refresh_session.push_qr_code("mobywatel://x", PNG, 1)
+            auto_refresh_session.push_qr_code(qr_push.DEEP_LINK_PREFIX + TOKEN, 1)
         args, kwargs = push.call_args
         self.assertEqual(args[0], "private-topic")
-        self.assertEqual(kwargs["click"], "mobywatel://x")
-        self.assertEqual(kwargs["attachment"], PNG)
+        self.assertEqual(kwargs["click"], PAGE_URL)
+        self.assertEqual(kwargs["actions"][0]["url"], PAGE_URL)
+        self.assertEqual(kwargs["telegram_button"], ("Open mObywatel", PAGE_URL))
         self.assertEqual(kwargs["priority"], "high")
+        self.assertNotIn(TOKEN, repr(push.call_args))
+        self.assertNotIn("mobywatel://", repr(push.call_args))
+        # The dashboard page hands out the code instead.
+        self.assertEqual(qr_push.current_link(self.code_file), qr_push.DEEP_LINK_PREFIX + TOKEN)
 
     def test_code_push_respects_the_relogin_alert_switch(self):
         with self._config(ntfy_topic="private-topic", phone_alerts_relogin=False), \
                 mock.patch.object(auto_refresh_session.ntfy_transport, "push_ntfy") as push:
-            outcome = auto_refresh_session.push_qr_code("mobywatel://x", PNG, 1)
+            outcome = auto_refresh_session.push_qr_code(qr_push.DEEP_LINK_PREFIX + TOKEN, 1)
         push.assert_not_called()
         self.assertEqual(outcome.kind, ntfy_transport.NOT_CONFIGURED)
+
+    def test_telegram_alone_is_enough_to_send_it(self):
+        with self._config(), mock.patch.object(
+            auto_refresh_session.telegram_transport, "configured", return_value=True
+        ), mock.patch.object(auto_refresh_session.ntfy_transport, "push_ntfy") as push:
+            auto_refresh_session.push_qr_code(qr_push.DEEP_LINK_PREFIX + TOKEN, 1)
+        self.assertEqual(push.call_args.args[0], "")
 
 
 class CaptureRegistrationTests(unittest.TestCase):
@@ -252,7 +273,7 @@ class CaptureScriptTests(unittest.TestCase):
         for response_type in ("", "json"):
             self.assertEqual(
                 self.run_page(qr_push.QR_HOST, response_type),
-                {"token": TOKEN, "image": DATA_URL},
+                {"token": TOKEN},
             )
 
     def test_other_hosts_are_left_alone(self):

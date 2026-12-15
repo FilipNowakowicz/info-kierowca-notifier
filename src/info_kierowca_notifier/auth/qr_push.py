@@ -1,24 +1,29 @@
-"""Send the mObywatel login code to the phone, so nobody has to scan a screen.
+"""Let the phone open a pending mObywatel login with one tap, in the container.
 
 login.mobywatel.gov.pl fetches each login code from ``api/login/auth/qr-code``
 as ``{"token": ..., "value": "data:image/png;base64,..."}``. On a phone the
 page itself turns ``token`` into a "Przejdź do aplikacji" button that opens
 ``mobywatel://app/institutions?qrCode=<token>`` (``deepLinkPrefix`` in the
-page's own ``main-*.js``, read 2026-12-09). This module captures that response
-inside the relogin browser and pushes it through ntfy: tapping the
-notification opens the mObywatel app on the same login, and the attached QR
-image still works from a second screen.
+page's own ``main-*.js``, read 2026-12-09). This module captures that token
+inside the relogin browser and keeps it in ``paths.MOBYWATEL_CODE_FILE``
+(0600); the dashboard's ``GET /mobywatel`` page redirects the phone to that
+deep link. The push itself carries only the link to that page.
+
+The code never goes into a push (maintainer decision 2026-12-15, #131/#132):
+ntfy topics can be read *and written* by anyone who knows the name. A reader
+could answer the code first, and a forged push carrying someone else's code
+would teach the user to log an attacker's browser in as themselves. Real
+pushes only ever point at the user's own dashboard, over their VPN.
+
+So this runs only in the container (``paths.SERVICE_MODE``) with a dashboard
+URL the phone can reach (``mobywatel_page_url()``). On the desktop the QR is
+on the user's own screen and nothing changes.
 
 A code lives five minutes and the page then shows an "Odśwież kod" button.
-:class:`QrLoginPusher` clicks it and pushes the fresh code, but only
+:class:`QrLoginPusher` clicks it and sends a fresh reminder, but only
 ``MAX_PUSHED_CODES`` times per login, so a login nobody answers does not
 buzz the phone all night.
-
-The token is a short-lived login request, not a credential of the user's:
-whoever answers it logs *this browser* in with *their own* identity. It goes
-only to the user's own ntfy topic, like every other push.
 """
-import base64
 import html
 import json
 import os
@@ -27,6 +32,7 @@ from contextlib import contextmanager
 
 from info_kierowca_notifier import fileio
 from info_kierowca_notifier.browser import cdp as cdp_client
+from info_kierowca_notifier.paths import SERVICE_MODE
 from info_kierowca_notifier.web import guard
 
 
@@ -39,7 +45,6 @@ QR_LIFETIME_SECONDS = 300
 REFRESH_GRACE_SECONDS = 3
 REFRESH_RETRY_SECONDS = 10
 MAX_PUSHED_CODES = 6  # 6 x 5 minutes: half an hour of fresh codes per login
-MAX_IMAGE_BYTES = 512 * 1024
 
 # Registered with Page.addScriptToEvaluateOnNewDocument before the login
 # chain starts, so it is in place when login.mobywatel.gov.pl's app asks for
@@ -56,10 +61,7 @@ QR_CAPTURE_JS = r"""
     try {
       var data = typeof text === 'string' ? JSON.parse(text) : text;
       if (!data || typeof data.token !== 'string' || !data.token) return;
-      window.__ikw_qr = {
-        token: data.token,
-        image: typeof data.value === 'string' ? data.value : ''
-      };
+      window.__ikw_qr = {token: data.token};
     } catch (e) {}
   }
   var open = XMLHttpRequest.prototype.open;
@@ -95,7 +97,7 @@ QR_CAPTURE_JS = r"""
 
 READ_QR_JS = (
     "(function(){var q=window.__ikw_qr;"
-    "return (location.hostname==='%s'&&q)?{token:q.token,image:q.image}:null;})()" % QR_HOST
+    "return (location.hostname==='%s'&&q)?{token:q.token}:null;})()" % QR_HOST
 )
 
 # The expired view's button carries this aria-label; the narrow layout's
@@ -172,6 +174,12 @@ def current_link(path, now=time.time):
     return deep_link(data.get("token"))
 
 
+def enabled(environ=None, service_mode=None):
+    """Whether this login should capture its code and push the /mobywatel link."""
+    service_mode = SERVICE_MODE if service_mode is None else service_mode
+    return bool(service_mode) and mobywatel_page_url(environ) is not None
+
+
 def mobywatel_page_url(environ=None):
     """https URL of the dashboard's /mobywatel page as the phone reaches it.
 
@@ -202,8 +210,8 @@ def open_app_page(link):
             "<meta name='viewport' content='width=device-width,initial-scale=1'>"
             "<title>mObywatel</title>"
             "<body style='font-family:system-ui;text-align:center;padding:3rem 1rem'>"
-            "<p>No current login code. A fresh one arrives in Telegram when the "
-            "bot needs you to log in.</p></body>"
+            "<p>No current login code. A new login notification arrives when the "
+            "notifier needs you to log in.</p></body>"
         )
     href = html.escape(link, quote=True)
     return (
@@ -219,25 +227,11 @@ def open_app_page(link):
     )
 
 
-def decode_image(data_url):
-    """PNG bytes from the API's data URL, or None if it is not one."""
-    prefix = "data:image/png;base64,"
-    if not isinstance(data_url, str) or not data_url.startswith(prefix):
-        return None
-    try:
-        image = base64.b64decode(data_url[len(prefix):], validate=True)
-    except ValueError:
-        return None
-    if not image.startswith(b"\x89PNG") or len(image) > MAX_IMAGE_BYTES:
-        return None
-    return image
-
-
 class QrLoginPusher:
     """Called once per wait loop tick; pushes each new code exactly once.
 
     ``evaluate(expression)`` runs JS in the login tab and returns its value;
-    ``push_code(link, image, number)`` sends a code; ``push_exhausted()``
+    ``push_code(link, number)`` sends the login reminder for a new code; ``push_exhausted()``
     says codes stopped refreshing. Errors from ``evaluate`` (Chrome
     mid-navigation) are expected and simply retried on the next tick.
     """
@@ -269,7 +263,7 @@ class QrLoginPusher:
             self.last_token = token
             self.captured_at = now
             self.next_refresh_at = now + QR_LIFETIME_SECONDS + REFRESH_GRACE_SECONDS
-            self._push(token, state.get("image"))
+            self._push(token)
             return
         if self.exhausted or now < self.next_refresh_at:
             return
@@ -286,12 +280,12 @@ class QrLoginPusher:
         if clicked:
             self.log("mObywatel code expired; requested a new one")
 
-    def _push(self, token, data_url):
+    def _push(self, token):
         link = deep_link(token)
         if link is None:
             self.log("mObywatel code push: unexpected token format, not sent")
             return
         self.pushed += 1
-        outcome = self.push_code(link, decode_image(data_url), self.pushed)
+        outcome = self.push_code(link, self.pushed)
         detail = getattr(outcome, "detail", outcome)
         self.log(f"mObywatel code push #{self.pushed}: {detail}")

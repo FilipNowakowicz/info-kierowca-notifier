@@ -79,7 +79,7 @@ should show `pz_sms_received` (a later login ignores it as stale).
 ## Telegram notifications (optional)
 
 Some hosts cannot open HTTPS to ntfy.sh. Every push (slot alerts, the
-mObywatel login code, the reservation result) can also go to Telegram:
+mObywatel login reminder, the reservation result) can also go to Telegram:
 
 1. Create a bot with @BotFather and copy its token.
 2. Send your bot `/start`, then get your numeric user id (for example from
@@ -91,12 +91,8 @@ mObywatel login code, the reservation result) can also go to Telegram:
    INFO_KIEROWCA_TELEGRAM_CHAT_ID=123456789
    ```
 
-The login code arrives as the QR image with an **Open mObywatel** button and
-the code hidden under it. The button opens the dashboard's `/mobywatel` page,
-which hands the current code to the app, so it needs the phone on the VPN the
-dashboard uses (the first `INFO_KIEROWCA_ALLOWED_HOSTS` name, over https; set
-`INFO_KIEROWCA_DASHBOARD_URL` if yours differs). As a backup, tap the hidden
-code to reveal it, tap again to copy, and paste it in mObywatel under Kod QR. ntfy keeps working
+The mObywatel login reminder has an **Open mObywatel** button to the
+dashboard's `/mobywatel` page (see below). ntfy keeps working
 alongside when its topic is set. The token stays out of `config.json` and the
 Settings page; keep `.env` private (`chmod 600 .env`).
 
@@ -134,13 +130,18 @@ docker compose exec notifier cat /home/notifier/.config/info-kierowca-notifier/v
 When a session expires later, open the viewer again; the app starts a new login
 there by itself. **Settings → Get new session now** starts one by hand.
 
-With an ntfy topic set and **Settings → relogin phone alerts** on, the app also
-sends each mObywatel login code to your phone. Tap the notification to open the
-mObywatel app on that login and confirm it; no viewer and no scanning needed.
-The QR image is attached for scanning from another screen. A code is valid for
-five minutes; the app fetches and sends a fresh one when it expires, up to six
-codes (half an hour) per login. After that, use **Settings → Get new session
-now**.
+If your phone reaches the dashboard over a VPN (a name in
+`INFO_KIEROWCA_ALLOWED_HOSTS`, served over https; set `INFO_KIEROWCA_DASHBOARD_URL`
+if the address differs), the app sends a login reminder with **Settings → relogin
+phone alerts** on. Tap it: the dashboard's `/mobywatel` page opens the mObywatel
+app on the waiting login, and you confirm it there. No viewer and no scanning
+needed. The phone must be on the VPN when you tap.
+
+The push only links to your own dashboard; the login code itself never travels
+through ntfy or Telegram. A notification that opens mObywatel directly did not
+come from this app, so don't confirm it. A code is valid for five minutes; the
+app fetches a fresh one when it expires and reminds you quietly, up to six codes
+(half an hour) per login. After that, use **Settings → Get new session now**.
 
 Without the push, you need to be able to scan the QR code shown in the viewer. With one phone that
 usually means showing the viewer on a second screen. If the login page offers a

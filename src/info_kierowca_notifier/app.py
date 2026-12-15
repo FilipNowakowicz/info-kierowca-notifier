@@ -749,7 +749,7 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
             data = notifier.STATUS_FILE.read_bytes() if notifier.STATUS_FILE.exists() else dashboard_server.EMPTY_STATUS
             self._send(200, data, "application/json")
         elif self.path == qr_push.MOBYWATEL_PAGE_PATH:
-            # The Telegram login push's button lands here; this opens the
+            # The mObywatel login push lands here; this opens the
             # phone's mObywatel app on the code the relogin browser shows.
             link = qr_push.current_link(MOBYWATEL_CODE_FILE)
             self._send(200, qr_push.open_app_page(link), private=True)

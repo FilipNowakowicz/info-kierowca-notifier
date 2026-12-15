@@ -512,60 +512,55 @@ def push_ntfy(title, message, priority="default", tags=None):
 
 
 def _relogin_push_topic():
-    """The ntfy topic for relogin pushes, or None when they are turned off."""
+    """The ntfy topic for relogin pushes ("" when only Telegram is set up), or
+    None when relogin phone alerts are off or nothing could deliver them."""
     try:
         config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
     except Exception:
         return None
     if not config.get("phone_alerts_relogin", True):
         return None
-    return config.get("ntfy_topic") or None
+    topic = config.get("ntfy_topic") or ""
+    if not topic and not telegram_transport.configured():
+        return None
+    return topic
 
 
-def push_qr_code(link, image, number):
-    """Push one mObywatel login code: tap opens the app, image is for scanning."""
+def push_qr_code(link, number):
+    """Tell the phone a mObywatel login is waiting.
+
+    The push links to the dashboard's /mobywatel page, which redirects to the
+    current code's deep link; the code itself is never in the push (see
+    auth.qr_push for why).
+    """
+    code = link[len(qr_push.DEEP_LINK_PREFIX):] if link.startswith(qr_push.DEEP_LINK_PREFIX) else None
+    if not code or not qr_push.save_current_code(MOBYWATEL_CODE_FILE, code):
+        return ntfy_transport.NotificationOutcome(
+            ntfy_transport.NOT_CONFIGURED, "The login code could not be stored for /mobywatel."
+        )
+    page_url = qr_push.mobywatel_page_url()
     topic = _relogin_push_topic()
-    if not topic:
+    if not page_url or topic is None:
         return ntfy_transport.NotificationOutcome(
             ntfy_transport.NOT_CONFIGURED, "Phone alerts are disabled or not configured."
         )
     minutes = qr_push.QR_LIFETIME_SECONDS // 60
-    message = (
-        f"Tap to open mObywatel and confirm the login (code valid for {minutes} minutes)."
-        + (" The attached QR works from another screen." if image else "")
-    )
-    # Telegram cannot open a mobywatel:// link, so there the button goes to
-    # the dashboard's /mobywatel page (over the VPN), which hands the current
-    # code to the app; the code itself follows as a hidden backup that
-    # mObywatel → Kod QR accepts pasted.
-    code = link[len(qr_push.DEEP_LINK_PREFIX):] if link.startswith(qr_push.DEEP_LINK_PREFIX) else None
-    if code:
-        qr_push.save_current_code(MOBYWATEL_CODE_FILE, code)
-    page_url = qr_push.mobywatel_page_url()
-    if code and telegram_transport.configured():
-        message += (
-            (" Tap Open mObywatel (VPN on)." if page_url else "")
-            + " Backup: tap the hidden code to reveal it, tap again to copy, then paste it "
-            "in mObywatel → Kod QR."
-        )
     return ntfy_transport.push_ntfy(
         topic,
         "info-kierowca: log in with mObywatel",
-        message,
+        f"Tap to open mObywatel and confirm the login (this code is valid for {minutes} "
+        "minutes). The phone needs to be on the VPN that reaches the dashboard.",
         # The first code buzzes; refreshed ones arrive quietly in the drawer.
         priority="high" if number == 1 else "low",
-        click=link,
-        actions=[{"action": "view", "label": "Open mObywatel", "url": link, "clear": True}],
-        attachment=image,
-        filename="mobywatel-qr.png" if image else None,
-        copy_text=code,
-        telegram_button=("Open mObywatel", page_url) if page_url else None,
+        click=page_url,
+        actions=[{"action": "view", "label": "Open mObywatel", "url": page_url, "clear": True}],
+        telegram_button=("Open mObywatel", page_url),
     )
 
 
 def push_qr_exhausted():
     topic = _relogin_push_topic()
-    if not topic:
+    if topic is None:
         return
     ntfy_transport.push_ntfy(
         topic,
@@ -878,24 +873,26 @@ def main():
             cookies = provider.authenticate()
             password = None
         else:
-            qr_pusher = qr_push.QrLoginPusher(
-                lambda expression: cdp_client.evaluate_in_target(
-                    "127.0.0.1", args.port, login_target, expression
-                ),
-                push_qr_code,
-                push_qr_exhausted,
-                logger=log_diagnostic,
-            )
+            if qr_push.enabled():
+                qr_pusher = qr_push.QrLoginPusher(
+                    lambda expression: cdp_client.evaluate_in_target(
+                        "127.0.0.1", args.port, login_target, expression
+                    ),
+                    push_qr_code,
+                    push_qr_exhausted,
+                    logger=log_diagnostic,
+                )
             with ExitStack() as capture:
-                # Whatever ends this login, its code must stop opening the app.
-                capture.callback(qr_push.forget_current_code, MOBYWATEL_CODE_FILE)
-                # Best effort: without it the login still works by scanning.
-                try:
-                    capture.enter_context(
-                        qr_push.register_capture("127.0.0.1", args.port, login_target)
-                    )
-                except Exception as exc:
-                    log_diagnostic(f"mObywatel code capture not registered: {exc!r}")
+                if qr_pusher is not None:
+                    # Whatever ends this login, its code must stop opening the app.
+                    capture.callback(qr_push.forget_current_code, MOBYWATEL_CODE_FILE)
+                    # Best effort: without it the login still works by scanning.
+                    try:
+                        capture.enter_context(
+                            qr_push.register_capture("127.0.0.1", args.port, login_target)
+                        )
+                    except Exception as exc:
+                        log_diagnostic(f"mObywatel code capture not registered: {exc!r}")
                 observer_identifier = register_and_navigate(
                     "127.0.0.1", args.port, login_target, args.url, AUTO_CLICK_OBSERVER_JS
                 )
@@ -905,7 +902,7 @@ def main():
                         RESTART_REQUEST_FILE, owner
                     ),
                     observer_identifier=observer_identifier,
-                    on_tick=qr_pusher.tick,
+                    on_tick=qr_pusher.tick if qr_pusher is not None else None,
                 ))
                 cookies = provider.authenticate()
 
@@ -941,7 +938,7 @@ def main():
         )
         if qr_pusher is not None and qr_pusher.pushed:
             topic = _relogin_push_topic()
-            if topic:
+            if topic is not None:
                 ntfy_transport.push_ntfy(
                     topic, "info-kierowca: logged in",
                     "Session refreshed — slot checks continue.", priority="low",

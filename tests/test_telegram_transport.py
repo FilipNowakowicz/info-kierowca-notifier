@@ -29,20 +29,20 @@ class TelegramSendTests(unittest.TestCase):
         ok, detail = telegram_transport.send("T", "M", environ={})
         self.assertFalse(ok)
 
-    def test_message_is_html_escaped_with_copyable_code_and_button(self):
+    def test_message_is_html_escaped_with_a_button(self):
         sent = []
         with mock.patch.object(telegram_transport.tls_transport, "urlopen",
                                side_effect=lambda r, timeout: sent.append(r) or _Response()):
             ok, detail = telegram_transport.send(
                 "Slot <found>", "A & B", click="https://info-kierowca.pl/cases",
-                copy_text="tok_1", priority="low", environ=ENV,
+                priority="low", environ=ENV,
             )
         self.assertTrue(ok)
         request = sent[0]
         self.assertTrue(request.full_url.endswith("/sendMessage"))
         payload = json.loads(request.data)
         self.assertEqual(payload["chat_id"], "42")
-        self.assertEqual(payload["text"], "<b>Slot &lt;found&gt;</b>\n\nA &amp; B\n\n<tg-spoiler><code>tok_1</code></tg-spoiler>")
+        self.assertEqual(payload["text"], "<b>Slot &lt;found&gt;</b>\n\nA &amp; B")
         self.assertTrue(payload["disable_notification"])
         self.assertEqual(payload["reply_markup"]["inline_keyboard"][0][0]["url"],
                          "https://info-kierowca.pl/cases")
@@ -63,17 +63,6 @@ class TelegramSendTests(unittest.TestCase):
             telegram_transport.send("T", "M", click="mobywatel://app/x", environ=ENV)
         self.assertNotIn("reply_markup", json.loads(sent[0].data))
 
-    def test_attachment_goes_as_photo_with_caption(self):
-        sent = []
-        with mock.patch.object(telegram_transport.tls_transport, "urlopen",
-                               side_effect=lambda r, timeout: sent.append(r) or _Response()):
-            ok, _ = telegram_transport.send("T", "M", attachment=b"\x89PNGdata",
-                                            copy_text="tok", environ=ENV)
-        self.assertTrue(ok)
-        self.assertTrue(sent[0].full_url.endswith("/sendPhoto"))
-        self.assertIn(b"\x89PNGdata", sent[0].data)
-        self.assertIn(b"<tg-spoiler><code>tok</code></tg-spoiler>", sent[0].data)
-
     def test_failures_never_reveal_the_token(self):
         errors = [
             urllib.error.HTTPError("https://api.telegram.org/bot123:SECRET-TOKEN/x", 401, "no", {}, None),
@@ -85,9 +74,9 @@ class TelegramSendTests(unittest.TestCase):
             self.assertFalse(ok)
             self.assertNotIn("SECRET", detail)
 
-    def test_long_body_is_dropped_before_the_code(self):
-        text = telegram_transport.format_text("Title", "x" * 5000, "tok", limit=100)
-        self.assertEqual(text, "<b>Title</b>\n\n<tg-spoiler><code>tok</code></tg-spoiler>")
+    def test_long_body_is_dropped_before_the_title(self):
+        text = telegram_transport.format_text("Title", "x" * 5000, limit=100)
+        self.assertEqual(text, "<b>Title</b>")
 
 
 class FanOutTests(unittest.TestCase):
