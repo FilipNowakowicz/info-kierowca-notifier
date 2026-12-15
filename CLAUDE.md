@@ -409,6 +409,30 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
     `info-kierowca-dashboard.service` with no Settings modal behind it (see this file's own docstring
     notes above), so wiring a click handler here would silently do nothing on that path.
     `paths.empty_status()` carries the key (`False`) for schema consistency with `session_expires_estimate`/`paused`, though the JS treats a missing key as falsy regardless.
+- `src/info_kierowca_notifier/auth/qr_push.py` — one-tap mObywatel relogin from the phone in the
+  container (#126, contributed in #131/#132). A script registered on the login tab records
+  `login.mobywatel.gov.pl`'s `api/login/auth/qr-code` token (the app uses XHR, confirmed live) into
+  `paths.MOBYWATEL_CODE_FILE` (0600, deleted when the login ends). The push links to the
+  dashboard's `GET /mobywatel` (`qr_push.mobywatel_page_url()`: `INFO_KIEROWCA_DASHBOARD_URL`, else
+  https on the first `INFO_KIEROWCA_ALLOWED_HOSTS` name), which redirects to
+  `mobywatel://app/institutions?qrCode=<token>` (the official page's own mobile link) while the
+  code is younger than `QR_LIFETIME_SECONDS`, with `Cache-Control: no-store`. **The code itself
+  never goes into a push** (maintainer decision 2026-12-15): an ntfy topic is readable and
+  writable by anyone who knows its name, so a forged push carrying an attacker's code would train
+  the user to log the attacker's browser in as themselves. A push with a `mobywatel://` link is
+  therefore never a real one. `qr_push.enabled()` limits all of this to `SERVICE_MODE` with a
+  dashboard URL; on the desktop the QR is on the user's own screen and nothing changes.
+  `QrLoginPusher.tick()` runs from `wait_for_cookies()`'s `on_tick`, clicks "Odśwież kod QR" after
+  the 5-minute expiry and sends a quiet reminder per fresh code, up to `MAX_PUSHED_CODES`. Gated by
+  `phone_alerts_relogin`, not by `--no-phone-push` (it is the login itself, not an alert).
+- `src/info_kierowca_notifier/telegram_transport.py` — optional Telegram copy of every push
+  (#132: the contributor's VPS stalls the TLS handshake to ntfy.sh while HTTPS to
+  api.telegram.org works). `ntfy_transport.push_ntfy()` sends Telegram first when
+  `INFO_KIEROWCA_TELEGRAM_BOT_TOKEN`/`_CHAT_ID` are set (environment only, so the token is never
+  in `config.json` or Settings) and counts the push delivered if either channel took it, so
+  callers that retry failed pushes don't repeat one that arrived. Telegram buttons take only
+  https links, which is why the login push uses `telegram_button` for the `/mobywatel` page. The
+  token is in every request URL: outcomes and logs never carry exception text from this module.
 - `src/info_kierowca_notifier/browser/cdp.py` — shared Chrome DevTools Protocol helpers used by `tools/pull_session_cookies.py`,
   `src/info_kierowca_notifier/auth/session.py`, and `src/info_kierowca_notifier/booking/reschedule.py` (cookie reads *and* writes via
   `Storage.getCookies`/`setCookies`, JS eval in the page, navigation, and registering a script to

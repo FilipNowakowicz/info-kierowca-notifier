@@ -67,6 +67,9 @@ PZ_SMS_CODE_FILE = STATE_DIR / "pz-sms-code.json"
 # When the phone last forwarded a Profil Zaufany SMS (a time only, no code):
 # the dashboard and Settings show it so a broken forwarding shows up early.
 PZ_SMS_LAST_FILE = STATE_DIR / "pz-sms-last.json"
+# The mObywatel login code currently on screen in the relogin browser, so the
+# dashboard's /mobywatel page can hand it to the phone's mObywatel app (auth.qr_push).
+MOBYWATEL_CODE_FILE = STATE_DIR / "mobywatel-code.json"
 
 # Static data shipped alongside the code (and bundled into the frozen build).
 DATA_DIR = Path(__file__).parent / "data"

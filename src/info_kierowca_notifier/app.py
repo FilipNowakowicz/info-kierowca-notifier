@@ -36,10 +36,13 @@ from info_kierowca_notifier import notifier
 from info_kierowca_notifier import client
 from info_kierowca_notifier import fileio
 from info_kierowca_notifier.auth import launch as auth_launch
+from info_kierowca_notifier.auth import qr_push
 from info_kierowca_notifier.booking import launch as booking_launch
 from info_kierowca_notifier.booking import reservation as open_logged_in_browser
 from info_kierowca_notifier import tls_transport
-from info_kierowca_notifier.paths import CATEGORIES_FILE, CONFIG_DIR, SERVICE_MODE, STATE_DIR, WORD_CENTERS_FILE
+from info_kierowca_notifier.paths import (
+    CATEGORIES_FILE, CONFIG_DIR, MOBYWATEL_CODE_FILE, SERVICE_MODE, STATE_DIR, WORD_CENTERS_FILE,
+)
 from info_kierowca_notifier.web.templates import LOGIN_PAGE, TOOLBAR_HTML, WIZARD_PAGE
 
 HOST = dashboard_server.HOST
@@ -672,12 +675,16 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
     def log_message(self, format, *args):
         pass
 
-    def _send(self, code, body, content_type="text/html; charset=utf-8"):
+    def _send(self, code, body, content_type="text/html; charset=utf-8", private=False):
         if isinstance(body, str):
             body = body.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if private:
+            # Carries a live login code: never cache it or leak it onward.
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(body)
         self.wfile.flush()
@@ -741,6 +748,11 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
         elif self.path == "/status.json":
             data = notifier.STATUS_FILE.read_bytes() if notifier.STATUS_FILE.exists() else dashboard_server.EMPTY_STATUS
             self._send(200, data, "application/json")
+        elif self.path == qr_push.MOBYWATEL_PAGE_PATH:
+            # The mObywatel login push lands here; this opens the
+            # phone's mObywatel app on the code the relogin browser shows.
+            link = qr_push.current_link(MOBYWATEL_CODE_FILE)
+            self._send(200, qr_push.open_app_page(link), private=True)
         else:
             self._send(404, b"not found", "text/plain")
 
