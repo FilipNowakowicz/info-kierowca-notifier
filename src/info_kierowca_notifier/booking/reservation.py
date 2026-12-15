@@ -38,12 +38,13 @@ from info_kierowca_notifier.browser.chrome import (
     ensure_private_profile_dir,
     find_chrome,
 )
+from info_kierowca_notifier import client as http_client
 from info_kierowca_notifier import fileio
 from info_kierowca_notifier import ntfy_transport
 from info_kierowca_notifier.console import configure_output
 from info_kierowca_notifier.booking import transaction as rt
 
-from info_kierowca_notifier.paths import CATEGORIES_FILE, CONFIG_FILE, RESCHEDULE_CONFIRM_COOLDOWN_FILE, STATE_DIR  # noqa: E402
+from info_kierowca_notifier.paths import CATEGORIES_FILE, CONFIG_FILE, RESCHEDULE_CONFIRM_COOLDOWN_FILE, SESSION_FILE, STATE_DIR  # noqa: E402
 
 PROFILE_DIR = STATE_DIR / "chrome-reservation-profile"
 
@@ -639,6 +640,9 @@ class ReservationCreateObserver:
             # and the names are what tells us where the portal puts its
             # payment deadline.
             out["response_keys"] = response_key_names(payload)
+            if out["ok"] and isinstance(payload, dict):
+                out["reservation_id"] = reservation_id_from_payload(payload)
+                out["reservation"] = reservation_status_fields(payload)
             deadline = deadline_from_payload(payload, datetime.now())
             out["payment_deadline"] = deadline.isoformat() if deadline else None
         except Exception:
@@ -758,6 +762,96 @@ def _safe_portal_message(text):
 PAYMENT_WINDOW_MINUTES = 30
 PAYMENT_REMINDER_MINUTES = 10
 PAYMENT_URL = "https://info-kierowca.pl/cases"
+RESERVATION_URL = "https://info-kierowca.pl/bknd/exam/api/v1/Reservations/{id}"
+# A 200 from Reservations/create is not the end of it: on 2026-12-15 the
+# portal cancelled a just-created reservation seconds later ("Brak miejsc na
+# wybranym egzaminie" - the place had gone), after the bot had already pushed
+# "RESERVED - pay by". So the reservation is re-read for about 45 seconds
+# before anything is reported or current_slot_date moves.
+RESERVATION_STATUS_CHECK_DELAYS = (2, 3, 5, 5, 10, 10, 10)
+CANCELLED_STATUS_RE = re.compile(r"cancel|anul|reject|odrzu|expir|wygas", re.IGNORECASE)
+RESERVATION_ACTIVE = "active"
+RESERVATION_CANCELLED = "cancelled"
+RESERVATION_UNVERIFIED = "unverified"
+
+
+def reservation_id_from_payload(payload):
+    """The reservation id from a create/read response, or None."""
+    value = payload.get("id") if isinstance(payload, dict) else None
+    value = str(value or "").strip()
+    return value if re.fullmatch(r"[0-9A-Za-z-]{1,64}", value) else None
+
+
+def reservation_status_fields(payload):
+    """Only the status fields of a reservation: no personal data."""
+    if not isinstance(payload, dict):
+        return None
+    return {
+        "status": str(payload.get("status") or "")[:60],
+        "statusEnum": payload.get("statusEnum"),
+        "cancellationReason": _safe_portal_message(payload.get("cancellationReason")),
+    }
+
+
+def reservation_state(fields):
+    """RESERVATION_CANCELLED, RESERVATION_ACTIVE or None (nothing known)."""
+    if not isinstance(fields, dict):
+        return None
+    status = str(fields.get("status") or "")
+    if fields.get("cancellationReason") or CANCELLED_STATUS_RE.search(status):
+        return RESERVATION_CANCELLED
+    if status or fields.get("statusEnum") is not None:
+        return RESERVATION_ACTIVE
+    return None
+
+
+def fetch_reservation_status(reservation_id, request=None, session_file=None):
+    """Read-only GET of one reservation with the saved session; status fields or None."""
+    if not reservation_id:
+        return None
+    request = request or http_client.do_request
+    try:
+        session = json.loads((session_file or SESSION_FILE).read_text(encoding="utf-8"))
+        status, body, _headers = request(RESERVATION_URL.format(id=reservation_id), session)
+        if status != 200:
+            return None
+        return reservation_status_fields(json.loads(body))
+    except Exception:
+        return None
+
+
+def confirm_reservation_state(reservation_id, initial=None, fetch=fetch_reservation_status,
+                              sleep=time.sleep, delays=RESERVATION_STATUS_CHECK_DELAYS):
+    """Watch a just-created reservation; return (state, cancellation_reason).
+
+    Every delay is waited out even after an "active" read, because the
+    cancellation seen live came after the create had already answered 200.
+    """
+    state = reservation_state(initial)
+    if state == RESERVATION_CANCELLED:
+        return state, initial.get("cancellationReason") or ""
+    seen_active = state == RESERVATION_ACTIVE
+    if reservation_id:
+        for delay in delays:
+            sleep(delay)
+            fields = fetch(reservation_id)
+            current = reservation_state(fields)
+            if current == RESERVATION_CANCELLED:
+                return current, fields.get("cancellationReason") or ""
+            if current == RESERVATION_ACTIVE:
+                seen_active = True
+    return (RESERVATION_ACTIVE if seen_active else RESERVATION_UNVERIFIED), ""
+
+
+def reservation_cancelled_message(exam_label, date_str, time_str, center, reason):
+    """Title and body of the push sent when the portal cancels the new reservation."""
+    title = "info-kierowca: reservation cancelled by the portal"
+    body = (
+        f"The portal cancelled {exam_label}, {date_str} at {time_str}, {center} "
+        f"right after creating it: {reason or 'no reason given'}. "
+        "Nothing to pay. The bot keeps searching."
+    )
+    return title, body
 # A deadline further out than this is not a payment deadline (an exam date,
 # a validity period) and is ignored.
 _MAX_PAYMENT_WINDOW = timedelta(hours=24)
@@ -889,7 +983,7 @@ def read_payment_text(host, port, target=None):
 
 
 def reservation_created_message(exam_label, date_str, time_str, center, deadline, source,
-                                now, ui_confirmed=True):
+                                now, ui_confirmed=True, status_verified=True):
     """Title and body of the "reserved, pay by ..." push."""
     minutes_left = max(0, int((deadline - now).total_seconds() // 60))
     title = f"info-kierowca: RESERVED - pay by {deadline:%H:%M}"
@@ -902,23 +996,30 @@ def reservation_created_message(exam_label, date_str, time_str, center, deadline
         lines.append(f"The portal named no deadline; {PAYMENT_WINDOW_MINUTES} min from booking assumed.")
     if not ui_confirmed:
         lines.append("The portal accepted it, but the confirmation screen was not seen: check it.")
+    if not status_verified:
+        lines.append("Its status could not be read back from the portal: check it on info-kierowca.pl.")
     lines.append("Pay in the open browser or on info-kierowca.pl. "
                  "Your previous booking is not cancelled.")
     return title, "\n".join(lines)
 
 
 def remind_before_deadline(topic, deadline, exam_label, date_str, time_str,
-                           sleep=time.sleep, now=datetime.now):
+                           sleep=time.sleep, now=datetime.now, still_active=None):
     """Sleep until shortly before the deadline, then push one reminder.
 
     Runs in the detached helper after the reservation exists; nothing else
-    waits on it. Returns whether a reminder was sent.
+    waits on it. ``still_active`` (optional) re-reads the reservation first:
+    no "pay" reminder for one the portal has cancelled meanwhile. Returns
+    whether a reminder was sent.
     """
     wait = (deadline - timedelta(minutes=PAYMENT_REMINDER_MINUTES) - now()).total_seconds()
     if wait <= 0:
         return False
     print(f"Payment reminder scheduled for {deadline - timedelta(minutes=PAYMENT_REMINDER_MINUTES):%H:%M}.")
     sleep(wait)
+    if still_active is not None and not still_active():
+        print("RESERVATION_DIAG reminder=skipped_reservation_cancelled")
+        return False
     push_ntfy(
         topic,
         f"info-kierowca: {PAYMENT_REMINDER_MINUTES} min left to pay",
@@ -2145,16 +2246,46 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
             api_result, read_payment_text(host, port, page_target), created_at
         )
         print(f"RESERVATION_DIAG payment_deadline={deadline.isoformat(timespec='minutes')} source={source}")
+        reservation_id = api_result.get("reservation_id") if isinstance(api_result, dict) else None
+        initial_fields = api_result.get("reservation") if isinstance(api_result, dict) else None
+        state, cancel_reason = confirm_reservation_state(reservation_id, initial_fields)
+        print(f"RESERVATION_DIAG reservation_state={state} id_known={bool(reservation_id)}")
+        if state == RESERVATION_CANCELLED:
+            # Nothing exists to pay for: current_slot_date stays as it was,
+            # so the search keeps chasing the same range.
+            print(f"Portal cancelled the new reservation: {cancel_reason!r}. current_slot_date unchanged.")
+            record_confirm_cooldown("CANCELLED_BY_PORTAL")
+            push_title, push_message = reservation_cancelled_message(
+                exam_label, date_str, time_str, center, cancel_reason)
+            push_ntfy(topic, push_title, push_message, priority="high", click=PAYMENT_URL)
+            return
         # The reservation now exists: stop the next poll from chasing anything
         # that is not earlier than it, and mark the gate with the outcome.
         record_confirm_cooldown("CREATED")
-        update_current_slot_date(dt.date().isoformat())
+        previous_slot_date = read_config().get("current_slot_date")
+        booked_slot_date = dt.date().isoformat()
+        update_current_slot_date(booked_slot_date)
         push_title, push_message = reservation_created_message(
             exam_label, date_str, time_str, center, deadline, source,
             datetime.now(), ui_confirmed=ui_confirmed,
+            status_verified=state == RESERVATION_ACTIVE,
         )
         push_ntfy(topic, push_title, push_message, priority="urgent", click=PAYMENT_URL)
-        remind_before_deadline(topic, deadline, exam_label, date_str, time_str)
+
+        def still_active():
+            fields = fetch_reservation_status(reservation_id)
+            if reservation_state(fields) != RESERVATION_CANCELLED:
+                return True
+            # Undo the date this run wrote, unless something changed it since.
+            if previous_slot_date and read_config().get("current_slot_date") == booked_slot_date:
+                update_current_slot_date(previous_slot_date)
+            title, body = reservation_cancelled_message(
+                exam_label, date_str, time_str, center, fields.get("cancellationReason"))
+            push_ntfy(topic, title, body, priority="high", click=PAYMENT_URL)
+            return False
+
+        remind_before_deadline(topic, deadline, exam_label, date_str, time_str,
+                               still_active=still_active if reservation_id else None)
         return
     if api_error:
         api_message = _safe_portal_message(api_result.get("message"))
