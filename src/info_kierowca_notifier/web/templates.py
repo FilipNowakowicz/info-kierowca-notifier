@@ -481,12 +481,15 @@ WIZARD_PAGE = """<!doctype html>
   .auth-card-head { display: flex; align-items: center; gap: 0.55rem; margin-bottom: 0.5rem; }
   .auth-dot { width: 0.55rem; height: 0.55rem; border-radius: 50%; background: #6fcf97; box-shadow: 0 0 0 3px rgba(111,207,151,0.18); flex: none; }
   .auth-card-title { font-weight: 650; font-size: 0.98rem; }
-  .auth-badge { margin-left: auto; font-size: 0.74rem; font-weight: 600; padding: 0.14rem 0.55rem; border-radius: 999px; background: #333; color: #bbb; white-space: nowrap; }
-  .auth-badge { background: rgba(111,207,151,0.16); color: #bfe8cf; }
+  .auth-badge, .status-pill { margin-left: auto; font-size: 0.74rem; font-weight: 600; padding: 0.14rem 0.55rem; border-radius: 999px; background: #333; color: #bbb; white-space: nowrap; }
+  .auth-badge, .status-pill.on { background: rgba(111,207,151,0.16); color: #bfe8cf; }
   .auth-row { display: flex; justify-content: space-between; gap: 1rem; padding: 0.32rem 0; border-top: 1px solid rgba(255,255,255,0.06); font-size: 0.87rem; }
   .auth-key { opacity: 0.62; }
   .auth-val { text-align: right; font-variant-numeric: tabular-nums; }
   .auth-card .hint { margin-top: 0.45rem; }
+  .alarm-head { display: flex; align-items: center; gap: 0.6rem; }
+  .alarm-head .tt-title { font-size: 0.92rem; }
+  .alarm-sub { font-size: 0.82rem; opacity: 0.55; margin-top: 0.15rem; line-height: 1.4; }
   legend { padding: 0 0.45rem; opacity: 0.8; font-size: 0.9rem; }
   label { display: block; margin-bottom: 0.35rem; font-size: 0.92rem; opacity: 0.9; }
   input[type=text], input[type=number], input[type=password], select {
@@ -527,9 +530,9 @@ WIZARD_PAGE = """<!doctype html>
   #copy-ntfy { padding: 0 0.9rem; background: #2f2f2f; color: #eee; border: 1px solid #3d3d3d;
     border-radius: 7px; cursor: pointer; font-size: 0.88rem; white-space: nowrap; }
   #copy-ntfy:hover { border-color: #555; }
-  #test-push-btn { width: auto; padding: 0.5rem 0.9rem; background: #2f2f2f; color: #eee;
+  #test-push-btn, #test-alarm-btn { width: auto; padding: 0.5rem 0.9rem; background: #2f2f2f; color: #eee;
     border: 1px solid #3d3d3d; border-radius: 7px; cursor: pointer; font-size: 0.85rem; font-weight: 400; }
-  #test-push-btn:hover { border-color: #555; }
+  #test-push-btn:hover, #test-alarm-btn:hover { border-color: #555; }
   #reset-account-btn { width: auto; padding: 0.55rem 1rem; background: transparent; color: #d98c8c;
     border: 1px solid rgba(217,140,140,0.4); border-radius: 7px; cursor: pointer; font-size: 0.88rem; font-weight: 500; }
   #reset-account-btn:hover { background: rgba(217,140,140,0.1); border-color: rgba(217,140,140,0.7); }
@@ -904,6 +907,18 @@ WIZARD_PAGE = """<!doctype html>
         <button type="button" id="test-push-btn" style="margin-top:0.8rem;">Send test push</button>
         <div class="hint" id="test-push-status" style="margin-top:0.5rem;"></div>
       </div>
+
+      <div class="divider"></div>
+
+      <div id="alarm-block">
+        <div class="alarm-head">
+          <span class="tt-title">Wake-up alarm</span>
+          <span class="status-pill" id="alarm-pill">Not set up</span>
+        </div>
+        <div class="alarm-sub" id="alarm-sub">Rings your phone, even on silent, when a reservation is created and needs paying. Add Pushover keys to .env on the server to turn it on, see docs/DOCKER.md.</div>
+        <button type="button" id="test-alarm-btn" style="margin-top:0.7rem; display:none;">Send test alarm</button>
+        <div class="hint" id="test-alarm-status" style="margin-top:0.5rem;"></div>
+      </div>
     </fieldset>
 
     <fieldset>
@@ -979,8 +994,10 @@ function updateAuthFields() {
 }
 loginMethodSelect.addEventListener('change', updateAuthFields);
 updateAuthFields();
-// In container Profil Zaufany mode, the times on app.CONTAINER_PZ_CARD.
-// They come from /status.json's "auth" (notifier.auth_status()).
+// Status shown in Settings: the wake-up alarm (Alerts) and, in container
+// Profil Zaufany mode, the times on app.CONTAINER_PZ_CARD. Times come from
+// /status.json's "auth" (notifier.auth_status()).
+const ALARM = __ALARM_JSON__;
 function settingsWhen(iso) {
   if (!iso) return null;
   const d = new Date(iso);
@@ -990,6 +1007,29 @@ function settingsWhen(iso) {
     ? d.toLocaleTimeString(loc, {hour: '2-digit', minute: '2-digit'})
     : d.toLocaleString(loc, {day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'});
 }
+function showAlarmStatus() {
+  const pill = document.getElementById('alarm-pill');
+  pill.textContent = ikwI18n.t(ALARM.configured ? 'Active' : 'Not set up');
+  pill.classList.toggle('on', ALARM.configured);
+  document.getElementById('alarm-sub').textContent = ikwI18n.t(ALARM.configured
+    ? 'Rings your phone, even on silent, every 30 seconds when a reservation is created and needs paying, until you acknowledge it. A found slot or a failed attempt does not ring.'
+    : 'Rings your phone, even on silent, when a reservation is created and needs paying. Add Pushover keys to .env on the server to turn it on, see docs/DOCKER.md.');
+  document.getElementById('test-alarm-btn').style.display = ALARM.configured ? '' : 'none';
+}
+document.getElementById('test-alarm-btn').addEventListener('click', async () => {
+  const btn = document.getElementById('test-alarm-btn');
+  const status = document.getElementById('test-alarm-status');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/test-alarm', {method: 'POST', headers: {'Content-Type': 'application/json'}});
+    const data = await res.json();
+    status.textContent = ikwI18n.t(data.message || data.error || 'Something went wrong.');
+  } catch (e) {
+    status.textContent = ikwI18n.t('Something went wrong.');
+  } finally {
+    btn.disabled = false;
+  }
+});
 async function fillContainerPzCard() {
   if (!document.getElementById('auth-last-sms')) return;
   let auth = null;
@@ -1003,8 +1043,9 @@ async function fillContainerPzCard() {
     ? '—'
     : next.getTime() <= Date.now() ? ikwI18n.t('Due now') : `≈ ${settingsWhen(auth.next_login_at)}`;
 }
+showAlarmStatus();
 fillContainerPzCard();
-window.addEventListener('ikw-language-changed', fillContainerPzCard);
+window.addEventListener('ikw-language-changed', () => { showAlarmStatus(); fillContainerPzCard(); });
 document.getElementById('settings-pair-messages').onclick = async () => {
   const d=await (await fetch('/pair-google-messages',{method:'POST', headers:{'Content-Type':'application/json'}})).json();
   document.getElementById('settings-messages-status').textContent=d.ok?'Google Messages Web opened for pairing.':'Could not open Google Messages Web.';

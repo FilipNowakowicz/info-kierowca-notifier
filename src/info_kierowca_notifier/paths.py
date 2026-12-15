@@ -131,4 +131,5 @@ def empty_status():
         "session_expires_estimate": None,
         "relogin_manual_required": False,
         "auth": None,
+        "alarm_enabled": False,
     }

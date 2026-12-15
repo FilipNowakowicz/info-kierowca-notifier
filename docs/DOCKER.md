@@ -96,6 +96,32 @@ dashboard's `/mobywatel` page (see below). ntfy keeps working
 alongside when its topic is set. The token stays out of `config.json` and the
 Settings page; keep `.env` private (`chmod 600 .env`).
 
+## Wake-up alarm (optional)
+
+An ntfy push cannot ring a phone that is on silent or in Sleep focus, and a
+reservation made at night has to be paid within minutes. When automatic
+booking creates a reservation, the "pay by HH:MM" push can also go to
+[Pushover](https://pushover.net) as an **emergency** alarm, which sounds
+through silent mode and repeats every 30 seconds until you acknowledge it
+(for at most an hour). A found slot or a failed attempt does not ring.
+
+1. Install Pushover on the phone, sign up, and allow **Critical Alerts** in
+   its settings (this is what sounds through silent mode and Focus).
+2. On pushover.net, copy your user key and create an application for its
+   API token.
+3. Add both to `.env` and restart:
+
+   ```sh
+   INFO_KIEROWCA_PUSHOVER_TOKEN=...
+   INFO_KIEROWCA_PUSHOVER_USER=...
+   ```
+
+4. Settings → Alerts → **Send test alarm** checks it: the test alarm stops
+   on Acknowledge, or by itself after 5 minutes.
+
+The keys stay out of `config.json` and the Settings page and are sent only to
+api.pushover.net.
+
 ## Start
 
 ```sh

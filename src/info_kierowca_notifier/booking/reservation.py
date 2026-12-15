@@ -1203,7 +1203,7 @@ def read_config():
         return {}
 
 
-def push_ntfy(topic, title, message, priority="default", click=None):
+def push_ntfy(topic, title, message, priority="default", click=None, alarm=False):
     """Send a plain ntfy notification through the shared safe transport.
 
     Used only for the handful of outcomes in try_select_target_slot() tied
@@ -1213,7 +1213,7 @@ def push_ntfy(topic, title, message, priority="default", click=None):
     browser ever opened and whose own failures are logged but not worth a
     second, separate alert.
     """
-    outcome = ntfy_transport.push_ntfy(topic, title, message, priority=priority, click=click)
+    outcome = ntfy_transport.push_ntfy(topic, title, message, priority=priority, click=click, alarm=alarm)
     if not outcome.ok:
         print("Couldn't send push notification (reason={}).".format(outcome.kind))
     return outcome
@@ -2270,7 +2270,7 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
             datetime.now(), ui_confirmed=ui_confirmed,
             status_verified=state == RESERVATION_ACTIVE,
         )
-        push_ntfy(topic, push_title, push_message, priority="urgent", click=PAYMENT_URL)
+        push_ntfy(topic, push_title, push_message, priority="urgent", click=PAYMENT_URL, alarm=True)
 
         def still_active():
             fields = fetch_reservation_status(reservation_id)
