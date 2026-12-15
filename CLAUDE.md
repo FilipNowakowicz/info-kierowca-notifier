@@ -161,8 +161,13 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   Quit, `systemd-run`. Automatic booking does run there (maintainer sign-off 2026-12-15, #130):
   its Chromium is headed on the Xvfb screen the noVNC viewer shows, and it follows the same
   `auto_open_browser`/`auto_select_slot`/`auto_confirm_reschedule` toggles; only the manual
-  Open browser button ignores `auto_open_browser` in the container. `docker/entrypoint.sh`
-  deletes leftover PID lock files
+  Open browser button ignores `auto_open_browser` in the container. Profil Zaufany comes back
+  only when `auth.container_pz.enabled()`: the username and `INFO_KIEROWCA_SMS_WEBHOOK_TOKEN` in
+  the environment and the password in a Docker secret (`compose.pz.yaml`). The SMS code then
+  arrives at `POST /pz-sms/<token>` from a phone automation (`auth/sms_webhook.py`) instead of
+  Google Messages Web, which needs Android; that path skips the Origin/Content-Type POST checks
+  (a phone is not a browser) but still needs an allowed Host and the token.
+  `docker/entrypoint.sh` deletes leftover PID lock files
   (Xvfb, relogin, Chromium) on start: a hard kill skips its cleanup, PIDs repeat in the next
   container, and Xvfb then refused to start on every restart. The `docker` CI job covers that.
 - `tools/pull_session_cookies.py` — pulls session cookies from a running Chrome via remote-debugging

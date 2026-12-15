@@ -61,6 +61,13 @@ RESCHEDULE_DIAGNOSTICS_DIR = STATE_DIR / "reschedule-diagnostics"
 # DEVNULL, leaving no record of what an auto-triggered relogin actually did.
 AUTO_REFRESH_LOG_FILE = STATE_DIR / "auto-refresh.log"
 
+# The latest Profil Zaufany SMS code forwarded by the phone (auth.sms_webhook),
+# read by the relogin helper in place of Google Messages Web.
+PZ_SMS_CODE_FILE = STATE_DIR / "pz-sms-code.json"
+# When the phone last forwarded a Profil Zaufany SMS (a time only, no code):
+# the dashboard and Settings show it so a broken forwarding shows up early.
+PZ_SMS_LAST_FILE = STATE_DIR / "pz-sms-last.json"
+
 # Static data shipped alongside the code (and bundled into the frozen build).
 DATA_DIR = Path(__file__).parent / "data"
 WORD_CENTERS_FILE = DATA_DIR / "word_centers.json"
@@ -120,4 +127,5 @@ def empty_status():
         "next_check_at": None,
         "session_expires_estimate": None,
         "relogin_manual_required": False,
+        "auth": None,
     }

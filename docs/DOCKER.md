@@ -26,6 +26,56 @@ on `127.0.0.1`, and the dashboard has no login of its own. The host needs a
 security policy that lets Chromium create its sandbox namespaces (see
 [Troubleshooting](#troubleshooting)). Run one container per Info-Kierowca account.
 
+## Unattended login with Profil Zaufany and an iPhone (optional)
+
+The site ends every session after about an hour. With mObywatel each renewal
+needs your tap, so the container stops searching while you sleep. Profil
+Zaufany can log in by itself: the container types the password and reads the
+SMS code. The desktop app reads that code from Google Messages Web, which needs
+an Android phone; here an iPhone **Shortcuts** automation forwards the SMS to
+the dashboard instead.
+
+1. Generate the webhook token and add it, with your Profil Zaufany login, to
+   `.env`:
+
+   ```sh
+   echo "INFO_KIEROWCA_SMS_WEBHOOK_TOKEN=$(openssl rand -hex 24)" >> .env
+   echo "INFO_KIEROWCA_PZ_USERNAME=your-login" >> .env
+   chmod 600 .env
+   ```
+
+2. Store the password as a Docker secret the container user (uid 10001) can
+   read, then type it in yourself:
+
+   ```sh
+   mkdir -p secrets && install -m 0400 -o 10001 -g 10001 /dev/null secrets/pz_password
+   nano secrets/pz_password   # the password only, one line
+   ```
+
+3. Start with the overlay that mounts it:
+
+   ```sh
+   docker compose -f compose.yaml -f compose.pz.yaml up -d --build
+   ```
+
+   The container now logs in with Profil Zaufany: `login_method` and
+   `pz_username` come from the environment, whatever Settings shows.
+
+4. On the iPhone, in **Shortcuts → Automation → New → Message**: *Message
+   Contains* `Kod:`, then **Run Immediately**. Add one action, **Get
+   Contents of URL**: URL `https://<VPN_HOST>/pz-sms/<token>`, method
+   `POST`, request body **File** = *Shortcut Input*. The SMS goes as plain
+   text; a JSON body `{"text": ...}` or an `Authorization: Bearer <token>`
+   header with plain `/pz-sms` work too. The phone must reach the dashboard
+   over the VPN at night too (Tailscale: turn on VPN On Demand).
+
+`POST /pz-sms/<token>` exists only while the token is set and accepts only the
+PZePUAP format (`dd.mm.yyyy godz. hh:mm:ss ... Kod: 12345678`); the code and
+its timestamp are kept in the state volume until the login uses them, and
+neither is logged. Check it with a test message: lock the phone, send yourself
+an SMS in that format, and `docker compose logs notifier | grep pz_sms`
+should show `pz_sms_received` (a later login ignores it as stale).
+
 ## Start
 
 ```sh

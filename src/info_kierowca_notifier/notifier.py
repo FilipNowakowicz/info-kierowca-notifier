@@ -22,6 +22,7 @@ from datetime import date, datetime, timedelta
 from info_kierowca_notifier import client
 from info_kierowca_notifier import fileio
 from info_kierowca_notifier.auth import launch as auth_launch
+from info_kierowca_notifier.auth import sms_webhook
 from info_kierowca_notifier import ntfy_transport
 from info_kierowca_notifier.booking import launch as booking_launch
 from info_kierowca_notifier import tls_transport
@@ -600,6 +601,49 @@ def should_proactively_relogin(config, captured_at, *, now=None):
     return 0 < remaining <= PZ_PROACTIVE_RELOGIN_LEAD_SECONDS
 
 
+def _local_iso(timestamp):
+    """ISO local time, or None for a timestamp the platform can't convert:
+    this only feeds the dashboard and must never stop a check."""
+    try:
+        return datetime.fromtimestamp(timestamp).astimezone().isoformat()
+    except (OSError, OverflowError, ValueError, TypeError):
+        return None
+
+
+def auth_status(config, captured_at, *, last_sms_at=None, sms_via_phone=None):
+    """How the app logs in, for the dashboard (status.json's "auth").
+
+    Times only - never the username, a code or a cookie. next_login_at is
+    when the proactive Profil Zaufany relogin is due (see
+    should_proactively_relogin()); mObywatel keeps its own
+    session_expires_estimate instead, since that one needs the user.
+    """
+    method = config.get("login_method", "mobywatel")
+    automatic = method == "profil_zaufany" and config.get("auto_refresh_chrome", True)
+    known = isinstance(captured_at, (int, float)) and not isinstance(captured_at, bool)
+    if known and captured_at <= 0:
+        known = False
+    status = {
+        "method": method,
+        "automatic": bool(automatic),
+        "logged_in_at": _local_iso(captured_at) if known else None,
+        "next_login_at": None,
+        "sms_source": None,
+        "last_sms_at": None,
+    }
+    if method != "profil_zaufany":
+        return status
+    if automatic and known:
+        status["next_login_at"] = _local_iso(
+            captured_at + SESSION_ESTIMATED_LIFETIME_SECONDS - PZ_PROACTIVE_RELOGIN_LEAD_SECONDS)
+    phone = sms_webhook.configured() if sms_via_phone is None else sms_via_phone
+    status["sms_source"] = "phone" if phone else "google_messages"
+    if phone:
+        stamp = sms_webhook.last_received_at() if last_sms_at is None else last_sms_at
+        status["last_sms_at"] = _local_iso(stamp) if stamp else None
+    return status
+
+
 def _header_value(headers, name):
     """Return one response header case-insensitively, or None."""
     if headers is None:
@@ -813,6 +857,7 @@ def run_check(logger, dash_status):
     if session is None:
         logger.info("outcome=auth_missing")
         dash_status["session_expires_estimate"] = None
+        dash_status["auth"] = auth_status(config, None)
         if config.get("login_method", "mobywatel") != "profil_zaufany":
             notify(
                 "info-kierowca: no session",
@@ -831,6 +876,7 @@ def run_check(logger, dash_status):
         update_status(dash_status, "setup_incomplete", "Waiting for setup to be completed")
         return
     captured_at = session.get("captured_at")
+    dash_status["auth"] = auth_status(config, captured_at)
     # Only mObywatel needs this on the dashboard: that session ends in a
     # manual QR rescan, so a countdown is a genuine heads-up. PZ relogs
     # itself in proactively (see should_proactively_relogin() above) well
