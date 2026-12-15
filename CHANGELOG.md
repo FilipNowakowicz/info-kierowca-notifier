@@ -5,6 +5,25 @@ All notable changes to **Info Kierowca Notifier** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
+## [2.7.0] - 2026-12-15
+The Docker version can now run unattended around the clock: it can book, log in by itself with Profil Zaufany, and you can log in with mObywatel from a single phone. Thanks @tutuu9 for building all of it (#126, #127, #128, #129, #130, #131, #132, #133, #134).
+
+### Added
+- Docker: automatic booking works in the container, with the same Settings switches as the desktop app (all off by default). Its browser runs on the virtual screen, so you can watch it and pay in the login viewer (#130).
+- After a reservation is created, a push says when it has to be paid, with a reminder 10 minutes before the deadline. The deadline is taken from the site when it names one, otherwise 30 minutes is assumed; this assumption **has not been confirmed on the live site** (#130).
+- Docker: Profil Zaufany login without Android. The password comes from a Docker secret, and an iPhone Shortcuts automation forwards the SMS code to the dashboard, so the session renews itself overnight (#133).
+- Docker: one-tap mObywatel login from the phone. The push links to the dashboard's `/mobywatel` page over your VPN, which opens mObywatel on the waiting login. The login code itself is never sent in a push (#131, #132).
+- Optional Telegram copy of every push, for servers that can't reach ntfy.sh (#132).
+- Optional Pushover wake-up alarm for a new reservation that needs paying. It rings through silent mode until you acknowledge it. Settings → Alerts can send a test alarm (#134).
+- The dashboard shows how the app logs in and when the next automatic login is due (#133).
+
+### Changed
+- After a reservation is created, `current_slot_date` moves to the booked date, so only an earlier slot can be booked after it (#130).
+
+### Fixed
+- A reservation the site cancels seconds after creating it ("Brak miejsc na wybranym egzaminie") is reported as cancelled, not as reserved (#130).
+- The mObywatel login no longer gets stuck on the gov.pl or "Aplikacja mObywatel" choosers, and no longer keeps clicking on the QR page (#127, #128, #129).
+
 ## [2.6.1] - 2026-12-08
 Fixes a startup crash on Windows and other cases where the app stopped working without saying why. Thanks @tutuu9 for the report and fix (#122, #123).
 
