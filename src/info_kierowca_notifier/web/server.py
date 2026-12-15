@@ -93,8 +93,9 @@ PAGE = """<!doctype html>
      on this page - see WIZARD_PAGE's #settings-relogin-btn. */
   #session-expiry-wrap { margin-top: 0.15rem; display: flex; align-items: center; justify-content: center; gap: 0.35rem; }
   #session-expiry { font-size: 0.85rem; opacity: 0.45; }
-  /* How the app logs in (status.json's "auth", see notifier.auth_status()).
-     Hidden when empty, so a status.json from before this key shows nothing. */
+  /* How the app logs in and whether the wake-up alarm is on (status.json's
+     "auth" and "alarm_enabled", see notifier.auth_status()). Hidden when
+     empty, so a status.json from before these keys shows nothing new. */
   #status-pills { margin-top: 1.1rem; display: flex; flex-wrap: wrap; gap: 0.45rem; justify-content: center; }
   #status-pills:empty { display: none; }
   .pill { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.8rem; line-height: 1; padding: 0.38rem 0.75rem; border-radius: 999px; background: rgba(255,255,255,0.07); color: rgba(255,255,255,0.8); font-variant-numeric: tabular-nums; }
@@ -394,6 +395,7 @@ async function poll() {
 const PILL_ICONS = {
   key: '<path d="M15 7a4 4 0 1 1-3.2 6.4L4 21H2v-2l1-1h2v-2h2l2.2-2.2A4 4 0 0 1 15 7z"/><circle cx="16" cy="8" r="1"/>',
   phone: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
 };
 function pillTime(iso) {
   if (!iso) return "";
@@ -437,6 +439,10 @@ function renderStatusPills(data) {
     }
   } else if (auth && auth.method === "mobywatel") {
     pills.push(makePill("key", "mObywatel", ui("Each new login needs the mObywatel app."), false));
+  }
+  if (data.alarm_enabled) {
+    pills.push(makePill("bell", ui("Wake-up alarm on"),
+      ui("Rings your phone when a reservation is created and needs paying."), false));
   }
   box.replaceChildren(...pills);
 }

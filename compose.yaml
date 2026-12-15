@@ -18,6 +18,9 @@ services:
     environment:
       # Extra Host names the dashboard accepts, e.g. a VPN name. Empty: loopback only.
       INFO_KIEROWCA_ALLOWED_HOSTS: ${INFO_KIEROWCA_ALLOWED_HOSTS:-}
+      # Optional wake-up alarm for a new reservation (Pushover emergency priority).
+      INFO_KIEROWCA_PUSHOVER_TOKEN: ${INFO_KIEROWCA_PUSHOVER_TOKEN:-}
+      INFO_KIEROWCA_PUSHOVER_USER: ${INFO_KIEROWCA_PUSHOVER_USER:-}
       # Optional unattended Profil Zaufany login (docs/DOCKER.md): the SMS
       # code arrives from the phone, the password from a Docker secret that
       # compose.pz.yaml mounts.

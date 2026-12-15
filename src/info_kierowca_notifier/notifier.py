@@ -19,6 +19,7 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 
+from info_kierowca_notifier import alarm_transport
 from info_kierowca_notifier import client
 from info_kierowca_notifier import fileio
 from info_kierowca_notifier.auth import launch as auth_launch
@@ -850,6 +851,7 @@ def run_check(logger, dash_status):
     # behind an unrelated network_error/refresh_ok tick, and clears itself
     # the moment RetryBackoff.record_success() does (any successful login).
     dash_status["relogin_manual_required"] = auth_launch.automatic_relogin_paused(config)
+    dash_status["alarm_enabled"] = alarm_transport.configured()
 
     # A damaged file holds no session either: log in again rather than fail on
     # it every poll.

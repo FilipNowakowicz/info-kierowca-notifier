@@ -32,6 +32,7 @@ from info_kierowca_notifier.auth import container_pz
 from info_kierowca_notifier.auth import sms_webhook
 from info_kierowca_notifier.web import guard
 from info_kierowca_notifier.web import server as dashboard_server
+from info_kierowca_notifier import alarm_transport
 from info_kierowca_notifier import notifier
 from info_kierowca_notifier import client
 from info_kierowca_notifier import fileio
@@ -658,6 +659,7 @@ def render_wizard(existing_config=None, pkk_profiles=None):
         if existing_config else "null"
     )
     page = page.replace("__EXISTING_CONFIG_JSON__", existing_json)
+    page = page.replace("__ALARM_JSON__", json.dumps({"configured": alarm_transport.configured()}))
     return for_service_mode(page).encode("utf-8")
 
 
@@ -788,6 +790,8 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
                 self._set_paused(False, resume_choice=payload.get("expired_rate_limit_choice"))
         elif self.path == "/test-push":
             self._handle_test_push()
+        elif self.path == "/test-alarm":
+            self._handle_test_alarm()
         elif self.path == "/reset-account":
             self._handle_reset_account()
         elif self.path == "/pair-google-messages":
@@ -1107,6 +1111,23 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
             AppHandler.dash_status["poll_interval_reset_to"] = float(new_interval)
 
         AppHandler.wake_event.set()
+
+    def _handle_test_alarm(self):
+        """Backs Settings' "Send test alarm": one emergency alarm that stops
+        on Acknowledge, or on its own after alarm_transport.TEST_EXPIRE_SECONDS."""
+        if not alarm_transport.configured():
+            self._send_json(400, {"ok": False, "error": "The wake-up alarm is not set up."})
+            return
+        ok, _detail = alarm_transport.send(
+            "info-kierowca: test alarm",
+            "This is how a new reservation rings. Tap Acknowledge to stop it.",
+            expire=alarm_transport.TEST_EXPIRE_SECONDS,
+        )
+        AppHandler.logger.info(f"outcome=test_alarm ok={ok}")
+        if ok:
+            self._send_json(200, {"ok": True, "message": "Test alarm sent. It rings every 30 seconds until you acknowledge it."})
+        else:
+            self._send_json(502, {"ok": False, "error": "Could not send the test alarm."})
 
     def _handle_test_push(self):
         """Backs the Alerts section's "Send test push" button. Takes the
