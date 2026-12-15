@@ -166,5 +166,24 @@ class CreateOutcomeTests(unittest.TestCase):
         self.remind.assert_not_called()
 
 
+class PaymentPushTests(unittest.TestCase):
+    def test_the_payment_push_opens_the_bookings_page(self):
+        from info_kierowca_notifier import ntfy_transport
+
+        class Response:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        with mock.patch.object(ntfy_transport.tls_transport, "urlopen", return_value=Response()) as opened:
+            reservation.push_ntfy("topic", "RESERVED", "pay", priority="urgent", click=reservation.PAYMENT_URL)
+        request = opened.call_args[0][0]
+        self.assertEqual(request.get_header("Click"), reservation.PAYMENT_URL)
+        self.assertEqual(request.get_header("Priority"), "urgent")
+
 if __name__ == "__main__":
     unittest.main()
