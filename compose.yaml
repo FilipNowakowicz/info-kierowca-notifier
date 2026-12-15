@@ -18,6 +18,11 @@ services:
     environment:
       # Extra Host names the dashboard accepts, e.g. a VPN name. Empty: loopback only.
       INFO_KIEROWCA_ALLOWED_HOSTS: ${INFO_KIEROWCA_ALLOWED_HOSTS:-}
+      # Optional unattended Profil Zaufany login (docs/DOCKER.md): the SMS
+      # code arrives from the phone, the password from a Docker secret that
+      # compose.pz.yaml mounts.
+      INFO_KIEROWCA_SMS_WEBHOOK_TOKEN: ${INFO_KIEROWCA_SMS_WEBHOOK_TOKEN:-}
+      INFO_KIEROWCA_PZ_USERNAME: ${INFO_KIEROWCA_PZ_USERNAME:-}
     ports:
       # Host loopback only. Reach these through SSH or a private VPN proxy.
       - "127.0.0.1:8787:8787"  # dashboard

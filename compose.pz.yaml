@@ -1,0 +1,16 @@
+# Optional: unattended Profil Zaufany login in the container (docs/DOCKER.md).
+# Use together with compose.yaml:
+#   docker compose -f compose.yaml -f compose.pz.yaml up -d --build
+# secrets/pz_password holds only the Profil Zaufany password. The container
+# runs as uid 10001, so that user must be able to read it:
+#   install -m 0400 -o 10001 -g 10001 /dev/null secrets/pz_password
+services:
+  notifier:
+    environment:
+      INFO_KIEROWCA_PZ_PASSWORD_FILE: /run/secrets/pz_password
+    secrets:
+      - pz_password
+
+secrets:
+  pz_password:
+    file: ./secrets/pz_password

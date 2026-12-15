@@ -93,6 +93,14 @@ PAGE = """<!doctype html>
      on this page - see WIZARD_PAGE's #settings-relogin-btn. */
   #session-expiry-wrap { margin-top: 0.15rem; display: flex; align-items: center; justify-content: center; gap: 0.35rem; }
   #session-expiry { font-size: 0.85rem; opacity: 0.45; }
+  /* How the app logs in (status.json's "auth", see notifier.auth_status()).
+     Hidden when empty, so a status.json from before this key shows nothing. */
+  #status-pills { margin-top: 1.1rem; display: flex; flex-wrap: wrap; gap: 0.45rem; justify-content: center; }
+  #status-pills:empty { display: none; }
+  .pill { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.8rem; line-height: 1; padding: 0.38rem 0.75rem; border-radius: 999px; background: rgba(255,255,255,0.07); color: rgba(255,255,255,0.8); font-variant-numeric: tabular-nums; }
+  .pill svg { width: 0.95rem; height: 0.95rem; flex: none; opacity: 0.85; }
+  .pill .dot { width: 0.45rem; height: 0.45rem; border-radius: 50%; background: #6fcf97; flex: none; }
+  .pill.warn { background: rgba(242,201,76,0.12); color: #f2d27a; }
 
   #current-slots {
     margin-top: 2rem;
@@ -154,6 +162,7 @@ PAGE = """<!doctype html>
     <div id="session-expiry-wrap">
       <span id="session-expiry"></span>
     </div>
+    <div id="status-pills"></div>
   </div>
   <div id="current-slots"></div>
 
@@ -378,7 +387,58 @@ async function poll() {
   } else {
     sessionExpiry.textContent = "";
   }
+  renderStatusPills(data);
 
+}
+
+const PILL_ICONS = {
+  key: '<path d="M15 7a4 4 0 1 1-3.2 6.4L4 21H2v-2l1-1h2v-2h2l2.2-2.2A4 4 0 0 1 15 7z"/><circle cx="16" cy="8" r="1"/>',
+  phone: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
+};
+function pillTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toDateString() === new Date().toDateString() ? fmtTime(iso) : fmtShort(iso);
+}
+function makePill(icon, text, title, warn) {
+  const pill = document.createElement("span");
+  pill.className = warn ? "pill warn" : "pill";
+  if (icon) {
+    pill.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PILL_ICONS[icon]}</svg>`);
+  } else {
+    const dot = document.createElement("span");
+    dot.className = "dot";
+    pill.appendChild(dot);
+  }
+  const label = document.createElement("span");
+  label.textContent = text;
+  pill.appendChild(label);
+  if (title) pill.title = title;
+  return pill;
+}
+function renderStatusPills(data) {
+  const box = document.getElementById("status-pills");
+  const pills = [];
+  const auth = data.auth;
+  if (auth && auth.method === "profil_zaufany") {
+    const at = pillTime(auth.logged_in_at);
+    const next = pillTime(auth.next_login_at);
+    pills.push(makePill("key",
+      at ? `Profil Zaufany · ${ui("logged in")} ${at}` : "Profil Zaufany",
+      auth.automatic && next ? `${ui("Logs in again automatically at")} ≈ ${next}` : "", false));
+    if (auth.sms_source === "phone") {
+      const sms = pillTime(auth.last_sms_at);
+      pills.push(makePill("phone",
+        sms ? `${ui("SMS from phone")} · ${sms}` : `${ui("SMS from phone")} · ${ui("none yet")}`,
+        ui("The Profil Zaufany SMS code is forwarded by your phone's Shortcuts automation."), !sms));
+    } else if (auth.sms_source === "google_messages") {
+      pills.push(makePill("phone", ui("SMS via Google Messages"), "", false));
+    }
+  } else if (auth && auth.method === "mobywatel") {
+    pills.push(makePill("key", "mObywatel", ui("Each new login needs the mObywatel app."), false));
+  }
+  box.replaceChildren(...pills);
 }
 
 function tickCountdown() {

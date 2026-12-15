@@ -476,6 +476,17 @@ WIZARD_PAGE = """<!doctype html>
   .booking-note-dismiss:hover { background: rgba(106,156,124,0.16); }
   .booking-note-dismiss:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
   fieldset { border: 1px solid #383838; border-radius: 10px; margin-bottom: 1.1rem; padding: 1.1rem 1.2rem 1.25rem; }
+  /* Container Profil Zaufany: what the server logs in with (app.CONTAINER_PZ_CARD). */
+  .auth-card { border: 1px solid rgba(157,194,172,0.38); background: rgba(106,156,124,0.10); border-radius: 10px; padding: 0.8rem 1rem 0.75rem; margin: 0.1rem 0 0.9rem; }
+  .auth-card-head { display: flex; align-items: center; gap: 0.55rem; margin-bottom: 0.5rem; }
+  .auth-dot { width: 0.55rem; height: 0.55rem; border-radius: 50%; background: #6fcf97; box-shadow: 0 0 0 3px rgba(111,207,151,0.18); flex: none; }
+  .auth-card-title { font-weight: 650; font-size: 0.98rem; }
+  .auth-badge { margin-left: auto; font-size: 0.74rem; font-weight: 600; padding: 0.14rem 0.55rem; border-radius: 999px; background: #333; color: #bbb; white-space: nowrap; }
+  .auth-badge { background: rgba(111,207,151,0.16); color: #bfe8cf; }
+  .auth-row { display: flex; justify-content: space-between; gap: 1rem; padding: 0.32rem 0; border-top: 1px solid rgba(255,255,255,0.06); font-size: 0.87rem; }
+  .auth-key { opacity: 0.62; }
+  .auth-val { text-align: right; font-variant-numeric: tabular-nums; }
+  .auth-card .hint { margin-top: 0.45rem; }
   legend { padding: 0 0.45rem; opacity: 0.8; font-size: 0.9rem; }
   label { display: block; margin-bottom: 0.35rem; font-size: 0.92rem; opacity: 0.9; }
   input[type=text], input[type=number], input[type=password], select {
@@ -721,6 +732,7 @@ WIZARD_PAGE = """<!doctype html>
   <form id="form">
     <fieldset>
       <legend>Authentication</legend>
+      <div id="container-pz-card"></div>
       <label for="login_method">Authentication method</label>
       <select id="login_method"><option value="profil_zaufany">Profil Zaufany</option><option value="mobywatel">mObywatel</option></select>
       <button type="button" class="cat-more" id="settings-relogin-btn">Get new session now</button>
@@ -967,6 +979,32 @@ function updateAuthFields() {
 }
 loginMethodSelect.addEventListener('change', updateAuthFields);
 updateAuthFields();
+// In container Profil Zaufany mode, the times on app.CONTAINER_PZ_CARD.
+// They come from /status.json's "auth" (notifier.auth_status()).
+function settingsWhen(iso) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const loc = window.ikwI18n && window.ikwI18n.lang() === 'pl' ? 'pl-PL' : 'en-GB';
+  return d.toDateString() === new Date().toDateString()
+    ? d.toLocaleTimeString(loc, {hour: '2-digit', minute: '2-digit'})
+    : d.toLocaleString(loc, {day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'});
+}
+async function fillContainerPzCard() {
+  if (!document.getElementById('auth-last-sms')) return;
+  let auth = null;
+  try { auth = (await (await fetch('/status.json', {cache: 'no-store'})).json()).auth; } catch (e) { return; }
+  if (!auth) return;
+  const none = ikwI18n.t('Not yet');
+  document.getElementById('auth-last-sms').textContent = settingsWhen(auth.last_sms_at) || none;
+  document.getElementById('auth-logged-in').textContent = settingsWhen(auth.logged_in_at) || none;
+  const next = auth.next_login_at ? new Date(auth.next_login_at) : null;
+  document.getElementById('auth-next-login').textContent = !next
+    ? '—'
+    : next.getTime() <= Date.now() ? ikwI18n.t('Due now') : `≈ ${settingsWhen(auth.next_login_at)}`;
+}
+fillContainerPzCard();
+window.addEventListener('ikw-language-changed', fillContainerPzCard);
 document.getElementById('settings-pair-messages').onclick = async () => {
   const d=await (await fetch('/pair-google-messages',{method:'POST', headers:{'Content-Type':'application/json'}})).json();
   document.getElementById('settings-messages-status').textContent=d.ok?'Google Messages Web opened for pairing.':'Could not open Google Messages Web.';

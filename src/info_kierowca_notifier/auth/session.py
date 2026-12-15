@@ -43,6 +43,8 @@ from info_kierowca_notifier.auth import credentials as credential_store
 from info_kierowca_notifier.auth.diagnostics import log as log_diagnostic
 from info_kierowca_notifier.console import configure_output
 from info_kierowca_notifier.auth import sms as sms_provider
+from info_kierowca_notifier.auth import container_pz
+from info_kierowca_notifier.auth import sms_webhook
 from info_kierowca_notifier import fileio
 from info_kierowca_notifier import ntfy_transport
 from info_kierowca_notifier.auth import relogin_control
@@ -444,7 +446,12 @@ def load_pz_credentials(config, store=None):
     collection and display an OS prompt.  Background relogin must never cause
     that prompt, so the nonsecret marker written after ``save()`` is checked
     before the keyring is touched.
+
+    In the container (no keyring) the password comes from a Docker secret
+    instead; see auth.container_pz.
     """
+    if container_pz.credentials_configured():
+        return container_pz.load_credentials()
     if not config.get("pz_credential_present"):
         raise credential_store.CredentialNotFound(
             "No saved Profil Zaufany password was found."
@@ -712,6 +719,7 @@ def main():
 
     chrome_proc = None
     restart_shutdown = False
+    sms_webhook_used = False
     backoff = RetryBackoff(RELOGIN_BACKOFF_FILE)
     try:
         try:
@@ -762,13 +770,20 @@ def main():
         # of racing our own next poll tick.
         login_target = cdp_client.create_page_target("127.0.0.1", args.port)
         if login_method == "profil_zaufany":
-            messages = sms_provider.GoogleMessagesWebProvider("127.0.0.1", args.port)
-            messages.find_or_create_target(create=True)
-            # Messages may become the foreground tab when it is created, but
-            # authentication remains on the retained auth target. Put that
-            # target back in front so the visible browser reflects the active
-            # state machine; target-scoped evaluation does not depend on focus.
-            cdp_client.bring_target_to_front("127.0.0.1", args.port, login_target)
+            if sms_webhook.configured():
+                # The phone forwards the SMS (an iPhone has no Google
+                # Messages Web); see auth.sms_webhook.
+                messages = sms_webhook.WebhookSMSProvider()
+                sms_webhook_used = True
+                log_diagnostic("PZ SMS source: phone webhook")
+            else:
+                messages = sms_provider.GoogleMessagesWebProvider("127.0.0.1", args.port)
+                messages.find_or_create_target(create=True)
+                # Messages may become the foreground tab when it is created, but
+                # authentication remains on the retained auth target. Put that
+                # target back in front so the visible browser reflects the active
+                # state machine; target-scoped evaluation does not depend on focus.
+                cdp_client.bring_target_to_front("127.0.0.1", args.port, login_target)
             browser = auth_providers.CDPProfilZaufanyBrowser(
                 "127.0.0.1", args.port, login_target, chrome_proc, args.url
             )
@@ -845,7 +860,11 @@ def main():
             "profil_zaufany_inactive": "This account does not have a valid active Profil Zaufany.",
             "sms_provider_unavailable": "Google Messages is unavailable or no longer paired.",
             "messages_target_lost": "The Google Messages tab was closed.",
-            "sms_timeout": "No fresh PZePUAP verification message arrived in time.",
+            "sms_timeout": (
+                "No fresh PZePUAP code reached the server in time. Check the phone's "
+                "forwarding automation." if sms_webhook.configured()
+                else "No fresh PZePUAP verification message arrived in time."
+            ),
         }
         body = "Automatic Profil Zaufany login failed: " + messages.get(
             reason, "open the app to retry or review the authentication log."
@@ -872,6 +891,9 @@ def main():
             _maybe_notify_relogin_paused(backoff, locals().get("login_method", "mobywatel"))
         raise
     finally:
+        if sms_webhook_used:
+            # A used or expired code has no further purpose on disk.
+            sms_webhook.forget()
         if chrome_proc and (not args.keep_open or restart_shutdown):
             chrome_proc.terminate()
             try:
