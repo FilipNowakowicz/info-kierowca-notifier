@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -24,6 +25,24 @@ TRIGGER_LAUNCH_FAILED = "launch_failed"
 
 OPEN_BROWSER_SCRIPT = Path(open_logged_in_browser.__file__)
 OPEN_BROWSER_PORT = open_logged_in_browser.DEFAULT_PORT
+
+# A booking Chrome launched by this process takes a few seconds to open its
+# debug port, and until then _port_busy() says the port is free. The poll that
+# cold-launches a booking calls ensure_booking_standby() straight after, which
+# would then start a second Chrome on the same port and profile: that second
+# window opens as another tab of the first, and the portal logs every tab out
+# when a second one opens. So no standby starts this soon after a launch.
+LAUNCH_SETTLE_SECONDS = 60
+_last_launch = {"at": None}
+
+
+def _note_launch():
+    _last_launch["at"] = time.monotonic()
+
+
+def _launched_recently():
+    at = _last_launch["at"]
+    return at is not None and time.monotonic() - at < LAUNCH_SETTLE_SECONDS
 
 # How long after an attempted final-confirm click (see
 # open_logged_in_browser.try_select_target_slot(), which writes
@@ -183,6 +202,7 @@ def trigger_open_browser(logger, config, auto_click=True, target_hit=None):
             # 15 minutes for no reason.
             open_logged_in_browser.release_confirm_cooldown()
         return TRIGGER_LAUNCH_FAILED
+    _note_launch()
     logger.info("outcome=open_browser_launched")
     return TRIGGER_LAUNCHED
 
@@ -229,7 +249,14 @@ def _hand_to_standby(logger, config, target_hit, standby):
 
     Same flags and the same confirm gate as the cold launch: the standby
     releases the gate itself if it gives up before the create click.
+
+    A hand-over the standby has not picked up yet (it is still filling Krok 1)
+    is not overwritten: the gate is already armed for it, so this hit would
+    go over without confirm and nobody would release that gate.
     """
+    if open_logged_in_browser.trigger_pending():
+        logger.info("outcome=open_browser_skipped detail=standby_handover_pending")
+        return TRIGGER_ALREADY_RUNNING
     confirm = _arm_confirm(logger, config)
     try:
         open_logged_in_browser.write_trigger(
@@ -259,7 +286,7 @@ def ensure_booking_standby(logger, config):
         return False
     if not SESSION_FILE.exists() or open_logged_in_browser.read_standby():
         return False
-    if not chrome.chrome_available() or _port_busy():
+    if _launched_recently() or not chrome.chrome_available() or _port_busy():
         return False
     if getattr(sys, "frozen", False):
         cmd = [sys.executable, "--internal-open-browser"]
@@ -270,6 +297,7 @@ def ensure_booking_standby(logger, config):
     cmd += ["--standby", "--utf8-output"]
     if not _spawn(logger, cmd):
         return False
+    _note_launch()
     logger.info("outcome=booking_standby_launched")
     return True
 

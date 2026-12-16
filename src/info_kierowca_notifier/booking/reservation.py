@@ -378,8 +378,8 @@ POLL_PAUSE_SECONDS = 0.15
 
 
 def _poll_until_truthy(host, port, js, timeout=20, target=None, strict=False):
-    """Evaluate `js` in the page every 0.5s until it returns truthy or
-    `timeout`s elapse. Shared body of every wait_*/wait_and_click below: this
+    """Evaluate `js` in the page every POLL_PAUSE_SECONDS until it returns
+    truthy or `timeout`s elapse. Shared body of every wait_*/wait_and_click below: this
     SPA renders content asynchronously after navigation or a prior click, so a
     selector often isn't in the DOM on the first frame. Exceptions are
     swallowed and retried (the page may be mid-navigation/render); returns True
@@ -2626,6 +2626,16 @@ def take_trigger(path=None):
     return data if isinstance(data, dict) else {}
 
 
+def trigger_pending(path=None, now=None):
+    """Whether a recent hand-over is still waiting for the standby to take it."""
+    try:
+        data = json.loads((path or BOOKING_TRIGGER_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    age = trigger_age(data, now=now) if isinstance(data, dict) else None
+    return age is not None and -5 <= age <= STANDBY_TRIGGER_MAX_AGE_SECONDS
+
+
 def trigger_age(trigger, now=None):
     try:
         return (time.time() if now is None else now) - float(trigger["written_at"])
@@ -2741,6 +2751,8 @@ class StandbyBrowser:
             if trigger is not None:
                 if self.handle(trigger) == _STANDBY_HOLD:
                     self.hold()
+                elif self.beat.state == STANDBY_BOOKING:
+                    self.beat.set(STANDBY_FILLING)
                 self.filled = None  # the page has left the filled Krok 1
                 continue
             now = time.monotonic()
@@ -2939,8 +2951,9 @@ class StandbyBrowser:
             if confirm and not handed_off:
                 release_confirm_cooldown()
             _timing_origin["at"] = None
-            if self.beat.state == STANDBY_BOOKING:
-                self.beat.set(STANDBY_FILLING)
+            # The heartbeat stays "booking" until run() decides between a
+            # hold and a refill, so no hit is handed over in between only
+            # to be dropped by hold() five minutes later.
 
 
 if __name__ == "__main__":

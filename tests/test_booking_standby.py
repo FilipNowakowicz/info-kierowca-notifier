@@ -178,6 +178,27 @@ class LaunchHandOverTests(StateFiles):
         self.assertEqual(outcome, launch.TRIGGER_LAUNCH_FAILED)
         self.assertIsNone(self.cooldown_outcome())
 
+    def test_a_hand_over_not_yet_picked_up_is_not_overwritten(self):
+        # The standby is still filling Krok 1 when the next poll finds a hit.
+        self.write_heartbeat(state=reservation.STANDBY_FILLING)
+        self.trigger(BOOKING_ON)
+        first = self.trigger_file.read_text(encoding="utf-8")
+        outcome, popen = self.trigger(BOOKING_ON)
+        self.assertEqual(outcome, launch.TRIGGER_ALREADY_RUNNING)
+        popen.assert_not_called()
+        # The first hand-over keeps its confirm and the gate armed for it.
+        self.assertEqual(self.trigger_file.read_text(encoding="utf-8"), first)
+        self.assertTrue(json.loads(first)["confirm"])
+        self.assertEqual(self.cooldown_outcome(), "LAUNCHED")
+
+    def test_a_stale_pending_hand_over_does_not_block_a_new_one(self):
+        reservation.write_trigger(HIT, True, False,
+                                  now=time.time() - reservation.STANDBY_TRIGGER_MAX_AGE_SECONDS - 5)
+        self.write_heartbeat()
+        outcome, _ = self.trigger(BOOKING_ON)
+        self.assertEqual(outcome, launch.TRIGGER_LAUNCHED)
+        self.assertTrue(json.loads(self.trigger_file.read_text(encoding="utf-8"))["confirm"])
+
 
 class EnsureStandbyTests(StateFiles):
     def setUp(self):
@@ -189,6 +210,7 @@ class EnsureStandbyTests(StateFiles):
             patch.object(reservation, "SERVICE_MODE", True),
             patch.object(launch.chrome, "chrome_available", return_value=True),
             patch.object(launch, "_open_reschedule_log", return_value=None),
+            patch.object(launch, "_last_launch", {"at": None}),
         ):
             target.start()
             self.addCleanup(target.stop)
@@ -224,6 +246,23 @@ class EnsureStandbyTests(StateFiles):
         started, popen = self.ensure()
         self.assertFalse(started)
         popen.assert_not_called()
+
+    def test_not_straight_after_a_cold_booking_launch(self):
+        # The cold launch's Chrome isn't on the port yet; a standby started now
+        # would open a second tab in that browser and log both out.
+        with (
+            patch.object(launch, "_port_busy", return_value=False),
+            patch.object(launch.subprocess, "Popen"),
+        ):
+            outcome = launch.trigger_open_browser(Mock(), BOOKING_ON, target_hit=HIT)
+        self.assertEqual(outcome, launch.TRIGGER_LAUNCHED)
+        started, popen = self.ensure()
+        self.assertFalse(started)
+        popen.assert_not_called()
+        with patch.object(launch.time, "monotonic",
+                          return_value=time.monotonic() + launch.LAUNCH_SETTLE_SECONDS + 1):
+            started, _ = self.ensure()
+        self.assertTrue(started)
 
     def test_needs_a_session(self):
         self.session.unlink()
@@ -344,6 +383,30 @@ class StandbyHandleTests(StateFiles):
         self.assertIsNone(self.cooldown_outcome())
         self.assertEqual(standby.beat.set.call_args_list[0].args[0], reservation.STANDBY_BOOKING)
         self.assertEqual(standby.beat.set.call_args.args[0], reservation.STANDBY_FILLING)
+
+    def test_the_heartbeat_stays_busy_from_the_attempt_into_the_hold(self):
+        standby = self.browser()
+        states = []
+
+        def set_state(state, *args):
+            states.append(state)
+            standby.beat.state = state
+
+        standby.beat.set.side_effect = set_state
+        with (
+            patch.object(reservation, "take_trigger", side_effect=[self.hand_over(), StopIteration]),
+            patch.object(standby, "sync_cookies"),
+            patch.object(standby, "page_ready", return_value=True),
+            patch.object(reservation, "submit_step1", return_value=True),
+            patch.object(reservation, "try_select_target_slot",
+                         return_value=reservation.SELECT_ON_SUMMARY),
+            patch.object(reservation.cdp_client, "bring_target_to_front"),
+            patch.object(standby, "hold", side_effect=lambda: states.append("hold")),
+        ):
+            with self.assertRaises(StopIteration):
+                standby.run()
+        # Nothing in between would accept a hit that hold() then drops.
+        self.assertEqual(states, [reservation.STANDBY_BOOKING, "hold"])
 
     def test_giving_up_before_the_slot_step_drops_the_gate(self):
         outcome, _, _, select_slot = self.handle(self.browser(), self.hand_over(), submit=False)
