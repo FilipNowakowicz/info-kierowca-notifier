@@ -499,6 +499,29 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   exception means "outcome unknown" and the flow stops instead of retrying, because a retried
   step-3 click could land on step 4. Developed and live-tested by a contributor (dragon791,
   2026-10); the maintainer can no longer test against the site.
+  - **Pre-warmed standby** (`--standby`, 2026-12-16): `notifier.keep_booking_standby()` →
+    `booking.launch.ensure_booking_standby()` starts it after any poll that reached the portal,
+    when `reservation.standby_enabled()` (`booking_standby`, default `SERVICE_MODE`, plus
+    `auto_open_browser` and `auto_select_slot`) and port 9555 is free. It opens Chrome and fills
+    Krok 1 (`fill_step1()`) for the first watched centre **without submitting**: the submit
+    (`submit_step1()`) is what asks OneCenterExam for dates and counts against the ~10/hour, so
+    it happens only on a hit. A heartbeat goes to `paths.BOOKING_STANDBY_FILE` every 2s.
+    `trigger_open_browser()` hands a hit to a fresh, accepting standby through
+    `paths.BOOKING_TRIGGER_FILE` (same `_arm_confirm()` gate as the cold launch; the standby
+    releases it if it gives up before handing off to `try_select_target_slot()`) and falls back
+    to the cold launch otherwise. Every poll rotates the session cookies and the portal stops
+    taking the old ones, so the standby re-sends them with `set_cookies` (no reload) when
+    `session.json` changes, and again on pickup. `try_select_target_slot()` returns
+    `SELECT_ABANDONED`/`SELECT_ON_SUMMARY`/`SELECT_SUBMITTED`/`SELECT_CANCELLED`; after the first
+    and last the tab is refilled at once, otherwise it is held untouched for
+    `STANDBY_HOLD_SECONDS` (heartbeat "booking", so hits fall to `already_running`) and then
+    refilled. **Never a second tab**: the portal allows one ("Aplikacja jest już otwarta"),
+    logs every tab out when a second opens, and leaves `localStorage["pudo-auth-logout"]` in the
+    profile, which sent every later load to /login despite valid cookies (live 2026-12-16).
+    `launch_logged_in_chrome()` therefore registers `CLEAR_LOGOUT_FLAG_JS` on the booking tab's
+    every document, cold launches included. A standby that stops for any reason closes its Chrome: a browser left on 9555 makes
+    every later hit give up as `already_running`. `RESERVATION_DIAG timing stage=...` lines give
+    seconds since the hit.
 - `src/info_kierowca_notifier/booking/reschedule.py` — **no longer called** (kept with its tests,
   since its matching logic is still covered there); the notes below describe the pre-v2.4 `/cases`
   flow. Launches Chrome in its own dedicated profile (port `9555`, distinct

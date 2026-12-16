@@ -56,6 +56,12 @@ RESCHEDULE_LOG_FILE = STATE_DIR / "reschedule.log"
 RESCHEDULE_CONFIRM_COOLDOWN_FILE = STATE_DIR / "reschedule-confirm-cooldown"
 RESCHEDULE_DIAGNOSTICS_DIR = STATE_DIR / "reschedule-diagnostics"
 
+# The pre-warmed booking browser (booking.reservation --standby): its heartbeat
+# and state, and the file booking.launch drops a winning hit into so the
+# waiting browser books it instead of a cold Chrome start.
+BOOKING_STANDBY_FILE = STATE_DIR / "booking-standby.json"
+BOOKING_TRIGGER_FILE = STATE_DIR / "booking-trigger.json"
+
 # Same rationale as RESCHEDULE_LOG_FILE (own file, not LOG_FILE, for the same
 # rotation-race reason) — auth.session's stdout used to go to
 # DEVNULL, leaving no record of what an auto-triggered relogin actually did.

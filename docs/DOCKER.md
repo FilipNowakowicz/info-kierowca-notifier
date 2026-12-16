@@ -237,6 +237,20 @@ unless you stopped it yourself. The health check reads the local status only. It
 never contacts info-kierowca.pl, and it stays green while the session is expired.
 Polling and rate limits are the same as in the desktop app.
 
+With **Select the slot automatically** on, the container keeps a booking
+browser waiting on the reservation form, with the centre and the PKK profile
+already filled in. A found slot is booked from there instead of from a fresh
+browser, which saves most of the time spent before the site is asked for the
+slot. It takes the new session after every check without reloading, and fills
+the form again every 10 minutes. It asks the site for exam dates only when a
+slot is found, so it does not use up searches. After a booking attempt it
+leaves the page as it is for 5 minutes, then waits on the form again (a
+reservation stays payable from `/cases` on the phone). Don't open
+info-kierowca.pl in a second tab of that browser: the site then logs every
+tab out. To turn it off, set
+`"booking_standby": false` in `config.json`. On the desktop it is off unless
+you set that key to `true`, because it would keep a Chrome window open.
+
 Data lives in two named volumes. `config` holds `config.json`, `session.json`
 and the viewer password. `state` holds status, logs, the pause flag and the
 browser profile. Both survive `docker compose down`. `docker compose down

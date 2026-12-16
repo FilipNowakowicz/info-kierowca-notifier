@@ -24,6 +24,7 @@ import json
 import re
 import os
 import subprocess
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -44,7 +45,10 @@ from info_kierowca_notifier import ntfy_transport
 from info_kierowca_notifier.console import configure_output
 from info_kierowca_notifier.booking import transaction as rt
 
-from info_kierowca_notifier.paths import CATEGORIES_FILE, CONFIG_FILE, RESCHEDULE_CONFIRM_COOLDOWN_FILE, SESSION_FILE, STATE_DIR  # noqa: E402
+from info_kierowca_notifier.paths import (  # noqa: E402
+    BOOKING_STANDBY_FILE, BOOKING_TRIGGER_FILE, CATEGORIES_FILE, CONFIG_FILE,
+    RESCHEDULE_CONFIRM_COOLDOWN_FILE, SERVICE_MODE, SESSION_FILE, STATE_DIR, WORD_CENTERS_FILE,
+)
 
 PROFILE_DIR = STATE_DIR / "chrome-reservation-profile"
 
@@ -352,9 +356,30 @@ def _print_abstention(result, seen):
     )
 
 
+# Wall-clock time the current booking attempt was decided (the poller's
+# dispatch), so the log can say how many seconds each stage took from the hit.
+_timing_origin = {"at": None}
+
+
+def start_timing(origin=None):
+    _timing_origin["at"] = origin if origin is not None else time.time()
+
+
+def timing(stage):
+    origin = _timing_origin["at"]
+    if origin is not None:
+        print(f"RESERVATION_DIAG timing stage={stage} seconds={time.time() - origin:.1f}")
+
+
+# Pause between polls of the page. The wizard re-renders within a frame or two
+# of each click, so a shorter pause is most of the gap between a step being
+# ready and the next click. Each poll is one small Runtime.evaluate.
+POLL_PAUSE_SECONDS = 0.15
+
+
 def _poll_until_truthy(host, port, js, timeout=20, target=None, strict=False):
-    """Evaluate `js` in the page every 0.5s until it returns truthy or
-    `timeout`s elapse. Shared body of every wait_*/wait_and_click below: this
+    """Evaluate `js` in the page every POLL_PAUSE_SECONDS until it returns
+    truthy or `timeout`s elapse. Shared body of every wait_*/wait_and_click below: this
     SPA renders content asynchronously after navigation or a prior click, so a
     selector often isn't in the DOM on the first frame. Exceptions are
     swallowed and retried (the page may be mid-navigation/render); returns True
@@ -388,7 +413,7 @@ def _poll_until_truthy(host, port, js, timeout=20, target=None, strict=False):
                 print(f"Click result unknown ({type(exc).__name__}) — not retrying; "
                       "finish this step yourself.")
                 return False
-        time.sleep(0.5)
+        time.sleep(POLL_PAUSE_SECONDS)
     return False
 
 
@@ -1441,7 +1466,7 @@ def wait_and_expand_date(host, port, date_str, timeout=20, target=None):
             if 'exception' not in reasons_seen:
                 print(f"RESERVATION_DIAG step2 date_header_exception={type(exc).__name__}")
                 reasons_seen.add('exception')
-        time.sleep(0.35)
+        time.sleep(POLL_PAUSE_SECONDS)
     print(f"RESERVATION_DIAG step2 date_expand_timeout={date_str}")
     return False
 
@@ -1826,7 +1851,7 @@ def wait_and_click_step1_next(host, port, timeout=20, target=None):
                             return True
                     except Exception as exc:
                         print(f"RESERVATION_DIAG step1 verify_exception={type(exc).__name__}")
-                    time.sleep(0.25)
+                    time.sleep(POLL_PAUSE_SECONDS)
                 _diag_step1(host, port, f"verify_timeout_{attempts}", target)
                 if attempts >= 3:
                     print("Krok 1 submit was issued but Krok 2 did not render.")
@@ -2036,6 +2061,19 @@ def open_reservation_results(host, port, target, page_target=None):
     discovery mechanism.  Once notifier has a winning hit, reservation always
     uses that hit's concrete WORD and lets the portal issue OneCenterExam.
     """
+    if not fill_step1(host, port, target["word"], page_target=page_target):
+        return False
+    return submit_step1(host, port, target, page_target=page_target)
+
+
+def fill_step1(host, port, word, page_target=None):
+    """Fill Krok 1 (single WORD, the centre, PKK, profile) without submitting.
+
+    Nothing here asks the portal for exam dates: that happens on the Krok 1
+    submit (OneCenterExam), which counts against the same ~10 an hour as the
+    notifier's own searches. The standby browser therefore stops here and
+    only submits once a hit arrives.
+    """
     config = read_config()
     category = category_code(config.get("category"))
     if not category:
@@ -2059,9 +2097,9 @@ def open_reservation_results(host, port, target, page_target=None):
 
     print("RESERVATION_DIAG step1 stage=word_start")
     if not wait_and_select_word_search(
-        host, port, target["word"], timeout=18, target=page_target
+        host, port, word, timeout=18, target=page_target
     ):
-        print(f"Couldn't find/select target WORD {target['word']!r} in the WORD search.")
+        print(f"Couldn't find/select target WORD {word!r} in the WORD search.")
         return False
     print("RESERVATION_DIAG step1 stage=word_ok")
     # A successful autocomplete option click is the completion signal for the
@@ -2087,7 +2125,11 @@ def open_reservation_results(host, port, target, page_target=None):
         return False
     print("RESERVATION_DIAG step1 stage=profile_ok")
     _diag_step1(host, port, "after_profile_ok", page_target)
+    return True
 
+
+def submit_step1(host, port, target, page_target=None):
+    """Submit a filled Krok 1 and pick the hit's exam type on Krok 2."""
     # Selecting the PKK autocomplete option is the completion signal for the
     # profile field.  The live Angular control legitimately keeps focus in
     # #profileNumber-input after the value and derived category are already
@@ -2112,6 +2154,12 @@ def open_reservation_results(host, port, target, page_target=None):
     return True
 
 
+SELECT_ABANDONED = None
+SELECT_ON_SUMMARY = "summary"
+SELECT_SUBMITTED = "submitted"
+SELECT_CANCELLED = "cancelled"
+
+
 def try_select_target_slot(host, port, target_slot_json, confirm=False, page_target=None,
                            baseline_booking=None, baseline_booking_candidates=None):
     """Select the exact live reservation slot and stop at preliminary summary.
@@ -2119,6 +2167,14 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
     With confirm=True, the only irreversible action is the final click on
     step 4.  The portal itself then issues POST /Reservations/create; this
     helper never constructs or submits that API request directly.
+
+    Returns SELECT_ABANDONED (None) when it gave up before that click, with
+    nothing submitted; SELECT_ON_SUMMARY when it stopped on the verified
+    summary because confirm was off; SELECT_CANCELLED when the reservation was
+    created and the portal cancelled it at once, so nothing is left to pay;
+    and SELECT_SUBMITTED for every other outcome once the create click may
+    have fired. The standby browser leaves the tab alone for a while after
+    SELECT_ON_SUMMARY and SELECT_SUBMITTED.
     """
     def abandon():
         if confirm:
@@ -2165,9 +2221,10 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
         abandon(); return
 
     print("Reached 'Podsumowanie wstępnej rezerwacji' and verified the intended slot.")
+    timing("summary_verified")
     if not confirm:
         print("Auto-select stops here. Nothing has been submitted.")
-        return
+        return SELECT_ON_SUMMARY
 
     if not target_beats_current_slot(dt):
         print("Target no longer beats current_slot_date — NOT creating a reservation.")
@@ -2187,13 +2244,16 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
     except Exception as exc:
         print(f"RESERVATION_DIAG create_observer=unavailable error={repr(exc)[:240]}")
 
+    timing("create_click")
     result = click_confirm_once(host, port, "Zapisz i przejdź dalej", target=page_target)
     created_at = datetime.now()
     if result is None:
         if api_observer:
             api_observer.stop()
         print("Couldn't click the final reservation-create button automatically.")
-        return
+        # Most likely nothing fired, but the page is left for a person to
+        # look at rather than reset: SELECT_SUBMITTED keeps standby away.
+        return SELECT_SUBMITTED
     record_confirm_cooldown("CREATE_CLICKED")
     print("Reservation create was clicked once. Observing the API response and portal without further interaction...")
 
@@ -2258,7 +2318,7 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
             push_title, push_message = reservation_cancelled_message(
                 exam_label, date_str, time_str, center, cancel_reason)
             push_ntfy(topic, push_title, push_message, priority="high", click=PAYMENT_URL)
-            return
+            return SELECT_CANCELLED
         # The reservation now exists: stop the next poll from chasing anything
         # that is not earlier than it, and mark the gate with the outcome.
         record_confirm_cooldown("CREATED")
@@ -2286,7 +2346,7 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
 
         remind_before_deadline(topic, deadline, exam_label, date_str, time_str,
                                still_active=still_active if reservation_id else None)
-        return
+        return SELECT_SUBMITTED
     if api_error:
         api_message = _safe_portal_message(api_result.get("message"))
         print("Portal API rejected the reservation-create request; no further action was taken.")
@@ -2307,6 +2367,7 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
             "Check the open browser before taking any further action."
         )
     push_ntfy(topic, push_title, push_message, priority="urgent")
+    return SELECT_SUBMITTED
 
 
 def main():
@@ -2321,6 +2382,9 @@ def main():
                         help="After opening step 2, select the exact hit and stop on preliminary summary")
     parser.add_argument("--confirm-reschedule", action="store_true",
                         help="After verified preliminary summary, click once to create the reservation")
+    parser.add_argument("--standby", action="store_true",
+                        help="Keep a logged-in browser on a filled Krok 1 and book hits handed over "
+                             "through the trigger file (started by the notifier)")
     parser.add_argument("--utf8-output", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
@@ -2328,6 +2392,11 @@ def main():
     # a Windows code page such as CP1251 cannot encode the Polish labels and
     # WORD names printed below, and the first one kills the helper (#111).
     configure_output(utf8=args.utf8_output)
+    start_timing()
+
+    if args.standby:
+        run_standby(args.port, args.url)
+        return
 
     # booking.launch arms the confirm cooldown before starting us. Every exit
     # before try_select_target_slot() is reached (no session, Chrome failed,
@@ -2342,7 +2411,7 @@ def main():
             release_confirm_cooldown()
 
 
-def _open_and_drive(args, progress):
+def load_session_cookies():
     if not cdp_client.SESSION_FILE.exists():
         raise SystemExit(f"No session found at {cdp_client.SESSION_FILE} — log in first.")
     session = json.loads(cdp_client.SESSION_FILE.read_text(encoding="utf-8"))
@@ -2350,19 +2419,45 @@ def _open_and_drive(args, progress):
     missing = cdp_client.COOKIE_NAMES - cookies.keys()
     if missing:
         raise SystemExit(f"session.json is missing {sorted(missing)} — log in again.")
+    return cookies
 
+
+# The portal allows one tab per browser ("Aplikacja jest już otwarta"); a
+# second one logs every tab out and leaves this localStorage flag behind (seen
+# live 2026-12-16). Kept in the dedicated profile, it sends every later load
+# of /reservation to /login despite valid cookies, cold launches included, so
+# it is removed before the portal's own scripts run on each document.
+LOGOUT_FLAG_KEY = "pudo-auth-logout"
+CLEAR_LOGOUT_FLAG_JS = (
+    "try { window.localStorage.removeItem(%s); } catch (e) {}" % json.dumps(LOGOUT_FLAG_KEY)
+)
+
+
+def launch_logged_in_chrome(port, url, cookies):
+    """Start the booking Chrome, inject the session and open `url` in a tab."""
     chrome = find_chrome()
     ensure_private_profile_dir(PROFILE_DIR)
     subprocess.Popen([
-        chrome, *chrome_debugging_args(args.port, PROFILE_DIR), "--no-first-run",
-        "--no-default-browser-check", "--start-maximized", "about:blank",
+        chrome, *chrome_debugging_args(port, PROFILE_DIR), "--no-first-run",
+        "--no-default-browser-check", "--start-maximized",
+        # The page must keep rendering while the relogin window or the user's
+        # own windows cover it: a throttled tab answers clicks late.
+        "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
+        "--disable-background-timer-throttling",
+        "about:blank",
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    cdp_client.wait_for_debug_port("127.0.0.1", args.port, timeout=20)
-    cdp_client.set_cookies("127.0.0.1", args.port, {**cookies, "CookieScriptConsent": consent_cookie()})
-    page_target = cdp_client.create_page_target("127.0.0.1", args.port)
-    cdp_client.navigate_target("127.0.0.1", args.port, page_target, args.url)
-    cdp_client.bring_target_to_front("127.0.0.1", args.port, page_target)
-    print(f"Chrome opened at {args.url}, logged in using {cdp_client.SESSION_FILE}.")
+    cdp_client.wait_for_debug_port("127.0.0.1", port, timeout=20)
+    cdp_client.set_cookies("127.0.0.1", port, {**cookies, "CookieScriptConsent": consent_cookie()})
+    page_target = cdp_client.create_page_target("127.0.0.1", port)
+    cdp_client.navigate_target("127.0.0.1", port, page_target, url, script=CLEAR_LOGOUT_FLAG_JS)
+    cdp_client.bring_target_to_front("127.0.0.1", port, page_target)
+    print(f"Chrome opened at {url}, logged in using {cdp_client.SESSION_FILE}.")
+    return page_target
+
+
+def _open_and_drive(args, progress):
+    cookies = load_session_cookies()
+    page_target = launch_logged_in_chrome(args.port, args.url, cookies)
 
     if args.no_auto_click:
         print("Manual browser open requested; reservation wizard left untouched.")
@@ -2404,6 +2499,461 @@ def _open_and_drive(args, progress):
                                 "available exams remain open for manual selection."
                             )
     print("Close the window whenever you're done — this script doesn't manage it further.")
+
+
+# --- Pre-warmed booking browser ----------------------------------------------
+#
+# A cold booking spends much of its time before the portal is even asked for
+# the slot: Chrome start, the /reservation load and the four Krok 1 fields.
+# Live on 2026-12-15 the create click came about 35 seconds after the hit, and
+# both slots chased that way were gone by then. The standby browser does all of that in
+# advance and waits on the filled Krok 1. booking.launch hands it a hit
+# through BOOKING_TRIGGER_FILE and it carries on from the Krok 1 submit, the
+# first step that asks the portal for dates (and so the first that counts
+# against the ~10 searches an hour; it must not be repeated while waiting).
+
+STANDBY_HEARTBEAT_SECONDS = 2
+# booking.launch hands a hit over only to a standby this recently alive.
+STANDBY_FRESH_SECONDS = 15
+# Reload and refill Krok 1 this often even if nothing changed, so a hit never
+# lands on a form the portal has quietly stopped accepting.
+STANDBY_REFILL_SECONDS = 600
+STANDBY_CHECK_SECONDS = 5
+STANDBY_TRIGGER_POLL_SECONDS = 0.1
+# A hand-over older than this did not come from the poll that is running now.
+STANDBY_TRIGGER_MAX_AGE_SECONDS = 120
+STANDBY_RETRY_SECONDS = 30
+
+STANDBY_STARTING = "starting"
+STANDBY_FILLING = "filling"
+STANDBY_READY = "ready"
+STANDBY_RETRYING = "retrying"
+STANDBY_BOOKING = "booking"
+# A standby in any of these still takes a hand-over: it books it as soon as
+# the fill in progress is done, which is still sooner than a cold start.
+STANDBY_ACCEPTING = (STANDBY_STARTING, STANDBY_FILLING, STANDBY_READY, STANDBY_RETRYING)
+
+STANDBY_MARKER = "__ikw_standby_filled"
+STANDBY_OLD_DOCUMENT = "__ikw_standby_old_document"
+
+# What the standby does with its tab after a hand-over: fill it again at
+# once when nothing is left on it, or first leave it alone for
+# STANDBY_HOLD_SECONDS when it shows something for a person (a slot on the
+# summary, a reservation whose outcome is unclear). It can't wait in a second
+# tab meanwhile: the portal logs every tab out when a second one opens. A
+# created reservation stays payable from /cases on the phone either way.
+_STANDBY_REFILL = "refill"
+_STANDBY_HOLD = "hold"
+STANDBY_HOLD_SECONDS = 300
+
+
+def standby_enabled(config):
+    """Whether the notifier keeps a pre-warmed booking browser.
+
+    On by default only in the container, where it sits on the Xvfb screen; on
+    a desktop it would be a Chrome window that never goes away, so there it
+    takes booking_standby: true in config.json (which also turns it off in the
+    container). It only pays off once the slot is picked automatically.
+    """
+    return bool(
+        config.get("booking_standby", SERVICE_MODE)
+        and config.get("auto_open_browser", True)
+        and config.get("auto_select_slot", False)
+    )
+
+
+def standby_center(config, centers_file=None):
+    """(organization_id, name) of the first watched centre, or (None, None)."""
+    ids = config.get("organization_ids") or []
+    if not ids:
+        return None, None
+    wanted = str(ids[0])
+    try:
+        centers = json.loads((centers_file or WORD_CENTERS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, None
+    for center in centers if isinstance(centers, list) else []:
+        if isinstance(center, dict) and str(center.get("id")) == wanted and center.get("name"):
+            return ids[0], center["name"]
+    return None, None
+
+
+def read_standby(path=None, now=None):
+    """The standby's last heartbeat if it is recent enough to hand a hit to."""
+    try:
+        data = json.loads((path or BOOKING_STANDBY_FILE).read_text(encoding="utf-8"))
+        age = (time.time() if now is None else now) - float(data["updated_at"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    # A little negative age is clock jitter between two processes.
+    if not -5 <= age <= STANDBY_FRESH_SECONDS:
+        return None
+    return data
+
+
+def write_trigger(target, auto_select, confirm, path=None, now=None):
+    write_private_json(path or BOOKING_TRIGGER_FILE, {
+        "target": target,
+        "auto_select": bool(auto_select),
+        "confirm": bool(confirm),
+        "written_at": time.time() if now is None else now,
+    })
+
+
+def take_trigger(path=None):
+    """Claim the pending hand-over: None if there is none, {} if unreadable.
+
+    The rename is the claim, so a hand-over is acted on at most once.
+    """
+    path = path or BOOKING_TRIGGER_FILE
+    taken = path.with_name(path.name + ".taken")
+    try:
+        os.replace(path, taken)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        print(f"Couldn't claim the booking hand-over ({exc!r}).")
+        return None
+    try:
+        data = json.loads(taken.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    finally:
+        try:
+            fileio.unlink(taken)
+        except OSError:
+            pass
+    return data if isinstance(data, dict) else {}
+
+
+def trigger_pending(path=None, now=None):
+    """Whether a recent hand-over is still waiting for the standby to take it."""
+    try:
+        data = json.loads((path or BOOKING_TRIGGER_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    age = trigger_age(data, now=now) if isinstance(data, dict) else None
+    return age is not None and -5 <= age <= STANDBY_TRIGGER_MAX_AGE_SECONDS
+
+
+def trigger_age(trigger, now=None):
+    try:
+        return (time.time() if now is None else now) - float(trigger["written_at"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def standby_page_ready_js(marker):
+    return (
+        "(() => window.%s === %s && location.pathname.indexOf('/reservation') === 0"
+        " && !!document.body && document.body.innerText.indexOf('Rezerwacja egzaminu') >= 0)()"
+        % (STANDBY_MARKER, json.dumps(str(marker)))
+    )
+
+
+def _cookie_signature(cookies):
+    return json.dumps({name: cookies.get(name) for name in sorted(cdp_client.COOKIE_NAMES)})
+
+
+class StandbyHeartbeat:
+    """Writes BOOKING_STANDBY_FILE every couple of seconds from its own thread,
+    so a long Krok 1 fill still reads as alive, and removes it on stop."""
+
+    def __init__(self, path=None, interval=STANDBY_HEARTBEAT_SECONDS):
+        self.path = path or BOOKING_STANDBY_FILE
+        self.interval = interval
+        self.state = STANDBY_STARTING
+        self.organization_id = None
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = None
+
+    def write(self):
+        with self._lock:
+            try:
+                write_private_json(self.path, {
+                    "pid": os.getpid(),
+                    "state": self.state,
+                    "organization_id": self.organization_id,
+                    "updated_at": time.time(),
+                })
+            except Exception as exc:
+                print(f"Couldn't write the standby heartbeat ({exc!r}).")
+
+    def set(self, state, organization_id=None):
+        self.state = state
+        if organization_id is not None:
+            self.organization_id = organization_id
+        self.write()
+
+    def start(self):
+        self.write()
+
+        def beat():
+            while not self._stop.wait(self.interval):
+                self.write()
+
+        self._thread = threading.Thread(target=beat, name="standby-heartbeat", daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=self.interval + 1)
+        with self._lock:
+            try:
+                fileio.unlink(self.path)
+            except OSError:
+                pass
+
+
+def run_standby(port, url):
+    config = read_config()
+    if not standby_enabled(config):
+        print("Booking standby is off in config.json; nothing to do.")
+        return
+    cookies = load_session_cookies()
+    beat = StandbyHeartbeat()
+    beat.start()
+    try:
+        print(f"--- {datetime.now().isoformat()} booking standby starting ---")
+        page_target = launch_logged_in_chrome(port, url, cookies)
+        StandbyBrowser("127.0.0.1", port, url, page_target, beat, cookies).run()
+    except Exception as exc:
+        print(f"Booking standby failed ({type(exc).__name__}: {exc}).")
+    finally:
+        beat.stop()
+        # A browser left on the booking port without its standby would make
+        # every later hit find the port taken and give up, so it goes too.
+        # A reservation it may hold stays payable from /cases.
+        try:
+            cdp_client.close_browser("127.0.0.1", port)
+        except Exception:
+            pass
+        print(f"--- {datetime.now().isoformat()} booking standby stopped ---")
+
+
+class StandbyBrowser:
+    def __init__(self, host, port, url, page_target, beat, cookies):
+        self.host, self.port, self.url = host, port, url
+        self.page_target = page_target
+        self.beat = beat
+        self.signature = _cookie_signature(cookies)
+        self.filled = None  # organization id Krok 1 is filled for
+        self.filled_at = 0.0
+        self.retry_at = 0.0
+        self.config = read_config()
+
+    def run(self):
+        next_check = 0.0
+        while True:
+            trigger = take_trigger()
+            if trigger is not None:
+                if self.handle(trigger) == _STANDBY_HOLD:
+                    self.hold()
+                elif self.beat.state == STANDBY_BOOKING:
+                    self.beat.set(STANDBY_FILLING)
+                self.filled = None  # the page has left the filled Krok 1
+                continue
+            now = time.monotonic()
+            if now >= next_check:
+                next_check = now + STANDBY_CHECK_SECONDS
+                if not self.healthy():
+                    return
+            if self.filled is None and now >= self.retry_at:
+                self.prefill()
+            time.sleep(STANDBY_TRIGGER_POLL_SECONDS)
+
+    def healthy(self):
+        """Periodic checks; False means stop. Clears self.filled when the
+        page needs a reload."""
+        self.config = read_config()
+        if not standby_enabled(self.config):
+            print("Booking standby was turned off; closing its browser.")
+            return False
+        try:
+            cdp_client.browser_ws_url(self.host, self.port)
+        except Exception:
+            print("The standby browser is gone; stopping.")
+            return False
+        self.sync_cookies()
+        if self.filled is not None:
+            if time.monotonic() - self.filled_at > STANDBY_REFILL_SECONDS:
+                self.filled = None
+            elif not self.page_ready(self.filled):
+                print("The filled Krok 1 is no longer on screen; filling it again.")
+                self.filled = None
+        return True
+
+    def sync_cookies(self):
+        """Give the browser the cookies the notifier saved last.
+
+        Every poll's session refresh rotates them, and the portal stops
+        accepting the old ones, so a page left on its launch-time cookies
+        would fail the very request a hit needs. The page reads them per
+        request, so setting them is enough; no reload.
+        """
+        try:
+            cookies = load_session_cookies()
+        except (SystemExit, OSError, ValueError):
+            return  # mid-relogin: keep what the page has
+        signature = _cookie_signature(cookies)
+        if signature == self.signature:
+            return
+        try:
+            cdp_client.set_cookies(
+                self.host, self.port, {**cookies, "CookieScriptConsent": consent_cookie()}
+            )
+            self.signature = signature
+        except Exception as exc:
+            print(f"Couldn't hand the new session to the standby browser ({type(exc).__name__}).")
+            self.filled = None
+
+    def hold(self, seconds=STANDBY_HOLD_SECONDS, sleep=time.sleep):
+        """Leave the tab as it is for a while. The heartbeat says "booking"
+        meanwhile, so a hit found now goes nowhere instead of to this tab."""
+        print(f"Leaving the tab as it is for {seconds // 60} minutes.")
+        self.beat.set(STANDBY_BOOKING)
+        sleep(seconds)
+        # Hand-overs written meanwhile are not for this tab's state: drop
+        # them (releasing their gate) rather than book on a stale hit.
+        stale = take_trigger()
+        if stale is not None and stale.get("confirm"):
+            release_confirm_cooldown()
+        self.beat.set(STANDBY_FILLING)
+
+    def page_ready(self, marker):
+        try:
+            return cdp_client.evaluate_in_page(
+                self.host, self.port, standby_page_ready_js(marker), target=self.page_target
+            ) is True
+        except Exception:
+            return False
+
+    def prefill(self):
+        organization_id, word = standby_center(self.config)
+        if organization_id is None:
+            print("No watched centre to prefill; checking again later.")
+            self.retry_at = time.monotonic() + STANDBY_RETRY_SECONDS
+            self.beat.set(STANDBY_RETRYING)
+            return
+        self.beat.set(STANDBY_FILLING)
+        if self.reload_and_fill(word, organization_id):
+            self.filled, self.filled_at = organization_id, time.monotonic()
+            self.beat.set(STANDBY_READY, organization_id)
+            print(f"Standby ready on Krok 1 for {word}.")
+        else:
+            self.retry_at = time.monotonic() + STANDBY_RETRY_SECONDS
+            self.beat.set(STANDBY_RETRYING)
+
+    def reload_and_fill(self, word, marker):
+        try:
+            cookies = load_session_cookies()
+            cdp_client.set_cookies(
+                self.host, self.port, {**cookies, "CookieScriptConsent": consent_cookie()}
+            )
+            self.signature = _cookie_signature(cookies)
+            self.navigate()
+            if not fill_step1(self.host, self.port, word, page_target=self.page_target):
+                return False
+            cdp_client.evaluate_in_page(
+                self.host, self.port,
+                "window.%s = %s; true" % (STANDBY_MARKER, json.dumps(str(marker))),
+                target=self.page_target,
+            )
+            return True
+        except SystemExit as exc:
+            print(f"Standby can't log in: {exc}")
+        except Exception as exc:
+            print(f"Standby couldn't fill Krok 1 ({type(exc).__name__}: {exc}).")
+        return False
+
+    def navigate(self):
+        """Load self.url fresh, and wait until the old document is gone so
+        fill_step1 doesn't read the page being replaced."""
+        try:
+            cdp_client.evaluate_in_page(
+                self.host, self.port, f"window.{STANDBY_OLD_DOCUMENT} = true; true",
+                target=self.page_target,
+            )
+            cdp_client.navigate_target(self.host, self.port, self.page_target, self.url)
+        except cdp_client.TargetNotFoundError:
+            self.page_target = cdp_client.create_page_target(self.host, self.port)
+            cdp_client.navigate_target(self.host, self.port, self.page_target, self.url,
+                                       script=CLEAR_LOGOUT_FLAG_JS)
+            return
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            try:
+                if cdp_client.evaluate_in_page(
+                    self.host, self.port, f"window.{STANDBY_OLD_DOCUMENT} !== true",
+                    target=self.page_target,
+                ) is True:
+                    return
+            except Exception:
+                pass  # mid-navigation
+            time.sleep(POLL_PAUSE_SECONDS)
+
+    def handle(self, trigger):
+        """Book one hand-over: _STANDBY_REFILL when nothing is left on the
+        tab, _STANDBY_HOLD when it shows something for a person."""
+        confirm = bool(trigger.get("confirm"))
+        handed_off = False
+        try:
+            age = trigger_age(trigger)
+            target = trigger.get("target")
+            if age is None or not isinstance(target, dict) or not -5 <= age <= STANDBY_TRIGGER_MAX_AGE_SECONDS:
+                print(f"Ignoring a stale or unreadable booking hand-over (age {age}).")
+                return _STANDBY_REFILL
+            start_timing(float(trigger["written_at"]))
+            self.beat.set(STANDBY_BOOKING)
+            print(f"\n--- {datetime.now().isoformat()} standby booking: "
+                  f"{json.dumps({k: target.get(k) for k in ('word', 'exam_type', 'datetime')})} ---")
+            timing("picked_up")
+            # The hit's own poll has just rotated the session.
+            self.sync_cookies()
+            try:
+                cdp_client.bring_target_to_front(self.host, self.port, self.page_target)
+            except Exception:
+                pass  # the checks below find out whether the tab is usable
+            ready = (
+                self.filled is not None
+                and str(target.get("organization_id")) == str(self.filled)
+                and self.page_ready(self.filled)
+            )
+            print(f"RESERVATION_DIAG standby prefilled={ready}")
+            if not ready and not self.reload_and_fill(target["word"], target.get("organization_id")):
+                print("Couldn't fill Krok 1 for the hit; back to waiting.")
+                return _STANDBY_REFILL
+            if not submit_step1(self.host, self.port, target, page_target=self.page_target):
+                print("Couldn't open the hit's exams; back to waiting.")
+                return _STANDBY_REFILL
+            timing("step2_ready")
+            if not trigger.get("auto_select"):
+                dt = datetime.fromisoformat(target["datetime"])
+                wait_and_expand_date(self.host, self.port, dt.strftime("%d/%m/%Y"),
+                                     timeout=20, target=self.page_target)
+                print("Left on the hit's date for you to pick the slot.")
+                return _STANDBY_HOLD
+            handed_off = True
+            result = try_select_target_slot(
+                self.host, self.port, json.dumps(target), confirm=confirm,
+                page_target=self.page_target,
+            )
+            if result in (SELECT_ABANDONED, SELECT_CANCELLED):
+                print("Nothing is left to pay for; back to waiting.")
+                return _STANDBY_REFILL
+            return _STANDBY_HOLD
+        except Exception as exc:
+            print(f"Standby booking stopped ({type(exc).__name__}: {exc}).")
+            return _STANDBY_HOLD if handed_off else _STANDBY_REFILL
+        finally:
+            if confirm and not handed_off:
+                release_confirm_cooldown()
+            _timing_origin["at"] = None
+            # The heartbeat stays "booking" until run() decides between a
+            # hold and a refill, so no hit is handed over in between only
+            # to be dropped by hold() five minutes later.
 
 
 if __name__ == "__main__":
