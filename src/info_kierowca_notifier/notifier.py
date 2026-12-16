@@ -1292,6 +1292,19 @@ def wait_for_auth_refresh(logger, prior_captured_at, stop_event, wake_event):
     return False
 
 
+def keep_booking_standby(logger, dash_status):
+    """Start the pre-warmed booking browser (booking.reservation --standby)
+    after a poll that reached the portal with a working session, if it is
+    enabled and not already waiting. Never while paused: a paused app should
+    not open new windows."""
+    if dash_status.get("paused") or dash_status.get("outcome") not in ("no_slot", "slot_found"):
+        return
+    try:
+        booking_launch.ensure_booking_standby(logger, load_object(CONFIG_FILE) or {})
+    except Exception:
+        logger.exception("outcome=crash stage=booking_standby")
+
+
 def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
     """Check on a timer until stop_event is set (or forever, if none given).
 
@@ -1329,6 +1342,7 @@ def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
             check_result = run_check(logger, dash_status)
         except Exception:
             logger.exception("outcome=crash stage=run_check")
+        keep_booking_standby(logger, dash_status)
 
         if (
             isinstance(check_result, tuple)

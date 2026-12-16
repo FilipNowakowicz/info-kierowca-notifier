@@ -13,6 +13,7 @@ from info_kierowca_notifier.paths import (
     RESCHEDULE_CONFIRM_COOLDOWN_FILE,
     RESCHEDULE_LOG_FILE,
     SERVICE_MODE,
+    SESSION_FILE,
 )
 
 TRIGGER_DISABLED = "disabled"
@@ -147,12 +148,13 @@ def trigger_open_browser(logger, config, auto_click=True, target_hit=None):
     if not chrome.chrome_available():
         logger.info("outcome=open_browser_no_browser detail=no_chromium_found")
         return TRIGGER_NO_BROWSER
-    try:
-        urllib.request.urlopen(f"http://127.0.0.1:{OPEN_BROWSER_PORT}/json/version", timeout=1)
+    if auto_click and target_hit is not None:
+        standby = open_logged_in_browser.read_standby()
+        if standby and standby.get("state") in open_logged_in_browser.STANDBY_ACCEPTING:
+            return _hand_to_standby(logger, config, target_hit, standby)
+    if _port_busy():
         logger.info("outcome=open_browser_skipped detail=already_running")
         return TRIGGER_ALREADY_RUNNING
-    except Exception:
-        pass  # nothing listening on that port -> safe to launch
     if getattr(sys, "frozen", False):
         cmd = [sys.executable, "--internal-open-browser"]
     else:
@@ -168,32 +170,111 @@ def trigger_open_browser(logger, config, auto_click=True, target_hit=None):
         cmd += ["--target-slot", json.dumps(target_hit)]
         if config.get("auto_select_slot", False):
             cmd.append("--auto-select-slot")
-        if config.get("auto_select_slot", False) and config.get("auto_confirm_reschedule", False):
-            if confirm_reschedule_cooldown_active():
-                logger.info("outcome=confirm_reschedule_skipped detail=cooldown_active")
-            # The cooldown is armed HERE, before the child exists — not by the
-            # child right before its submit click, which is where it used to be
-            # written. That left roughly a minute and a half (Chrome start,
-            # /cases load, baseline capture, up to four 20s click waits) in
-            # which the only thing standing between two concurrent confirm
-            # flows was the port-9555 probe above — and that probe fails *open*
-            # for the whole of Chrome's startup, so a second poll cycle in that
-            # window happily launched a duplicate. Arming first means the
-            # window is closed from the instant we decide to try.
-            #
-            # The cost is that a run which never reaches the submit click would
-            # burn 15 minutes of confirm attempts for nothing, so
-            # reschedule.try_select_target_slot() calls release_confirm_cooldown()
-            # on every path that gives up before submitting. A crash between
-            # here and there leaves the gate armed, which is the safe direction.
-            elif not open_logged_in_browser.record_confirm_cooldown("LAUNCHED"):
-                logger.info("outcome=confirm_reschedule_skipped detail=cooldown_unwritable")
-            else:
-                cmd.append("--confirm-reschedule")
+        if _arm_confirm(logger, config):
+            cmd.append("--confirm-reschedule")
     # The child picks its own stream encoding (see reservation.main()); a
     # redirected file handle carries none, so it would otherwise inherit the
     # locale code page and crash on Polish text under e.g. CP1251 (#111).
     cmd.append("--utf8-output")
+    if not _spawn(logger, cmd):
+        if "--confirm-reschedule" in cmd:
+            # No child exists, so nothing can have been submitted: drop the
+            # gate armed above, or the retry would lose auto-confirm for
+            # 15 minutes for no reason.
+            open_logged_in_browser.release_confirm_cooldown()
+        return TRIGGER_LAUNCH_FAILED
+    logger.info("outcome=open_browser_launched")
+    return TRIGGER_LAUNCHED
+
+
+def _port_busy():
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{OPEN_BROWSER_PORT}/json/version", timeout=1)
+        return True
+    except Exception:
+        return False  # nothing listening on that port -> safe to launch
+
+
+def _arm_confirm(logger, config):
+    """Whether this attempt may create the reservation, arming the 15-minute
+    gate when it may. Shared by the cold launch and the standby hand-over."""
+    if not (config.get("auto_select_slot", False) and config.get("auto_confirm_reschedule", False)):
+        return False
+    if confirm_reschedule_cooldown_active():
+        logger.info("outcome=confirm_reschedule_skipped detail=cooldown_active")
+        return False
+    # The cooldown is armed HERE, before the child exists — not by the
+    # child right before its submit click, which is where it used to be
+    # written. That left roughly a minute and a half (Chrome start,
+    # /cases load, baseline capture, up to four 20s click waits) in
+    # which the only thing standing between two concurrent confirm
+    # flows was the port-9555 probe above — and that probe fails *open*
+    # for the whole of Chrome's startup, so a second poll cycle in that
+    # window happily launched a duplicate. Arming first means the
+    # window is closed from the instant we decide to try.
+    #
+    # The cost is that a run which never reaches the submit click would
+    # burn 15 minutes of confirm attempts for nothing, so
+    # reschedule.try_select_target_slot() calls release_confirm_cooldown()
+    # on every path that gives up before submitting. A crash between
+    # here and there leaves the gate armed, which is the safe direction.
+    if not open_logged_in_browser.record_confirm_cooldown("LAUNCHED"):
+        logger.info("outcome=confirm_reschedule_skipped detail=cooldown_unwritable")
+        return False
+    return True
+
+
+def _hand_to_standby(logger, config, target_hit, standby):
+    """Give the hit to the waiting standby browser instead of a cold start.
+
+    Same flags and the same confirm gate as the cold launch: the standby
+    releases the gate itself if it gives up before the create click.
+    """
+    confirm = _arm_confirm(logger, config)
+    try:
+        open_logged_in_browser.write_trigger(
+            target_hit, config.get("auto_select_slot", False), confirm
+        )
+    except Exception as e:
+        logger.info("outcome=open_browser_launch_failed detail=standby_handover %r", str(e))
+        if confirm:
+            open_logged_in_browser.release_confirm_cooldown()
+        return TRIGGER_LAUNCH_FAILED
+    logger.info(
+        "outcome=open_browser_launched detail=standby state=%s confirm=%s",
+        standby.get("state"), confirm,
+    )
+    return TRIGGER_LAUNCHED
+
+
+def ensure_booking_standby(logger, config):
+    """Start the pre-warmed booking browser if it should run and doesn't.
+
+    Called after every poll that reached the portal with a working session.
+    A browser already on the booking port (a booking left open for payment,
+    or the manual Open browser) is left alone; the standby comes back once
+    it is closed.
+    """
+    if not open_logged_in_browser.standby_enabled(config):
+        return False
+    if not SESSION_FILE.exists() or open_logged_in_browser.read_standby():
+        return False
+    if not chrome.chrome_available() or _port_busy():
+        return False
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable, "--internal-open-browser"]
+    else:
+        if not OPEN_BROWSER_SCRIPT.exists():
+            return False
+        cmd = [sys.executable, str(OPEN_BROWSER_SCRIPT)]
+    cmd += ["--standby", "--utf8-output"]
+    if not _spawn(logger, cmd):
+        return False
+    logger.info("outcome=booking_standby_launched")
+    return True
+
+
+def _spawn(logger, cmd):
     logf = _open_reschedule_log(logger, cmd)
     try:
         subprocess.Popen(
@@ -204,20 +285,14 @@ def trigger_open_browser(logger, config, auto_click=True, target_hit=None):
         )
     except Exception as e:
         logger.info("outcome=open_browser_launch_failed detail=%r", str(e))
-        if "--confirm-reschedule" in cmd:
-            # No child exists, so nothing can have been submitted: drop the
-            # gate armed above, or the retry would lose auto-confirm for
-            # 15 minutes for no reason.
-            open_logged_in_browser.release_confirm_cooldown()
-        return TRIGGER_LAUNCH_FAILED
+        return False
     finally:
         if logf is not None:
             try:
                 logf.close()
             except OSError:
                 pass  # The child has its own handle; this is only ours.
-    logger.info("outcome=open_browser_launched")
-    return TRIGGER_LAUNCHED
+    return True
 
 
 def _open_reschedule_log(logger, cmd):
