@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from info_kierowca_notifier.booking import reservation as open_logged_in_browser
@@ -70,7 +70,11 @@ def confirm_reschedule_cooldown_active():
         last = datetime.fromisoformat(raw)
     except (FileNotFoundError, ValueError, KeyError, TypeError, json.JSONDecodeError):
         return False
-    return (datetime.now() - last).total_seconds() < RESCHEDULE_CONFIRM_COOLDOWN_SECONDS
+    # Compare instants, not wall-clock times: those jump an hour when the clocks
+    # change, which ended the wait early. A file from an older version holds
+    # local time without an offset, which timestamp() also reads correctly.
+    elapsed = datetime.now(timezone.utc).timestamp() - last.timestamp()
+    return elapsed < RESCHEDULE_CONFIRM_COOLDOWN_SECONDS
 
 
 def _restrict_log_permissions(path):

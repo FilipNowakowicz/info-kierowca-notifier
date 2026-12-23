@@ -28,7 +28,7 @@ import subprocess
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from info_kierowca_notifier.browser import cdp as cdp_client
 from info_kierowca_notifier.browser.clicking import (
@@ -1332,7 +1332,7 @@ def record_confirm_cooldown(outcome="PENDING"):
     click submit for the same reason.
     """
     try:
-        payload = {"attempted_at": datetime.now().isoformat(), "outcome": outcome}
+        payload = {"attempted_at": datetime.now(timezone.utc).isoformat(), "outcome": outcome}
         write_private_json(RESCHEDULE_CONFIRM_COOLDOWN_FILE, payload)
         return True
     except Exception as e:
