@@ -1076,6 +1076,12 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
             if (loaded_date and previous.get("current_slot_date")
                     and payload.get("current_slot_date") == loaded_date):
                 payload["current_slot_date"] = previous["current_slot_date"]
+            # The same for auto-confirm, which a booking with an unknown
+            # outcome switches off: only a page that shows it as off may turn
+            # it back on.
+            if (payload.get("loaded_auto_confirm_reschedule")
+                    and not previous.get("auto_confirm_reschedule")):
+                payload["auto_confirm_reschedule"] = False
             config = build_config(payload)
             # Set by hand in config.json (docs/DOCKER.md) and not on the form,
             # so a save must carry it over or it falls back to its default.

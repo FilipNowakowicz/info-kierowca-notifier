@@ -2045,6 +2045,7 @@ document.getElementById('form').addEventListener('submit', async (e) => {
       exam_types: examTypes,
       current_slot_date: currentSlotDate,
       loaded_current_slot_date: EXISTING_CONFIG ? EXISTING_CONFIG.current_slot_date : null,
+      loaded_auto_confirm_reschedule: EXISTING_CONFIG ? EXISTING_CONFIG.auto_confirm_reschedule === true : false,
       search_start_date: sdpValue.value,
       single_search_start_date: rememberedSingleSearchStartDate,
       multi_search_start_date: rememberedMultiSearchStartDate,
