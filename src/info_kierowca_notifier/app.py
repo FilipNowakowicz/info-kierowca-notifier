@@ -1069,6 +1069,10 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
             if container_pz_mode():
                 apply_container_pz(payload)
             config = build_config(payload)
+            # Set by hand in config.json (docs/DOCKER.md) and not on the form,
+            # so a save must carry it over or it falls back to its default.
+            if "booking_standby" in previous:
+                config["booking_standby"] = previous["booking_standby"]
         except ValueError as e:
             self._send_json(400, {"ok": False, "error": str(e)})
             return
