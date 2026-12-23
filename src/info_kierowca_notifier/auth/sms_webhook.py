@@ -25,10 +25,9 @@ import json
 import os
 import re
 import time
-from datetime import datetime
 
 from info_kierowca_notifier import fileio
-from info_kierowca_notifier.auth.sms import OTP_RE, WARSAW_TIMEZONE, SMSResult
+from info_kierowca_notifier.auth.sms import OTP_RE, SMSResult, warsaw_timestamp
 from info_kierowca_notifier.paths import PZ_SMS_CODE_FILE, PZ_SMS_LAST_FILE
 
 TOKEN_ENV = "INFO_KIEROWCA_SMS_WEBHOOK_TOKEN"
@@ -115,11 +114,12 @@ def text_from_body(raw, content_type=None):
     return body
 
 
-def parse_pz_sms(text):
+def parse_pz_sms(text, near=None):
     """(code, sms_timestamp) from a PZePUAP SMS, or None.
 
     The timestamp is the one printed in the SMS (Warsaw time), so freshness
-    is judged the same way as for the Google Messages reader.
+    is judged the same way as for the Google Messages reader. ``near`` is the
+    time it arrived, see warsaw_timestamp().
     """
     if not isinstance(text, str):
         return None
@@ -128,8 +128,7 @@ def parse_pz_sms(text):
         return None
     day, month, year, hour, minute, second = map(int, match.groups()[:6])
     try:
-        stamp = datetime(year, month, day, hour, minute, second,
-                         tzinfo=WARSAW_TIMEZONE).timestamp()
+        stamp = warsaw_timestamp(year, month, day, hour, minute, second, near=near)
     except (OverflowError, ValueError):
         return None
     return match.group(7), stamp
@@ -138,11 +137,11 @@ def parse_pz_sms(text):
 def record_sms(text, path=None, now=time.time, last_path=None):
     """Store the code from a forwarded SMS. Returns STORED or NOT_A_PZ_SMS."""
     path = PZ_SMS_CODE_FILE if path is None else path
-    parsed = parse_pz_sms(text)
+    received_at = now()
+    parsed = parse_pz_sms(text, near=received_at)
     if parsed is None:
         return NOT_A_PZ_SMS
     code, stamp = parsed
-    received_at = now()
     fileio.make_private_dir(path.parent)
     fileio.write_private_text(path, json.dumps(
         {"code": code, "sms_timestamp": stamp, "received_at": received_at}
