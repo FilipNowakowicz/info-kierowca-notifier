@@ -137,6 +137,47 @@ def _unlock(descriptor):
         fcntl.flock(descriptor, fcntl.LOCK_UN)
 
 
+def hold(path, attempts=50, sleeper=time.sleep):
+    """Lock `path` until release_hold() or the end of this process, and return
+    the descriptor, or None if it can't be had. is_held() then tells whether
+    that process still exists, which a PID alone can't: after a crash or a
+    reboot the number may belong to something else."""
+    try:
+        descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return None
+    for _ in range(attempts):  # is_held() takes the lock for a moment
+        if _try_lock(descriptor):
+            return descriptor
+        sleeper(GUARD_RETRY_SECONDS)
+    os.close(descriptor)
+    return None
+
+
+def release_hold(descriptor):
+    try:
+        _unlock(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def is_held(path):
+    """Whether a process has hold() on `path`. True when that can't be told."""
+    try:
+        descriptor = os.open(path, os.O_RDWR)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        if not _try_lock(descriptor):
+            return True
+        _unlock(descriptor)
+        return False
+    finally:
+        os.close(descriptor)
+
+
 @contextlib.contextmanager
 def exclusive(path, timeout=GUARD_TIMEOUT_SECONDS, clock=time.monotonic, sleeper=time.sleep):
     """Hold an inter-process lock on `path` for the length of the block.

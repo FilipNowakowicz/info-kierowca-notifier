@@ -65,7 +65,7 @@ def write_lock(path, owner):
     _atomic_write(path, {"version": LOCK_VERSION, "pid": owner.pid, "token": owner.token})
 
 
-def create_lock(path, owner):
+def create_lock(path, owner, held=False):
     """Publish *owner*'s lock only if no lock exists; return whether it did.
 
     write_lock() replaces whatever is there, so two helpers launched close
@@ -76,7 +76,10 @@ def create_lock(path, owner):
     lock is written to a private temporary file and hard-linked into place:
     the link fails if the lock exists, and readers never see a half-written
     lock (the launcher deletes a malformed one as stale).
+
+    ``held`` records that the owner has fileio.hold() on hold_path(path).
     """
+    payload = {"version": LOCK_VERSION, "pid": owner.pid, "token": owner.token, "held": held}
     fileio.make_private_dir(path.parent)
     descriptor, temporary_name = tempfile.mkstemp(
         dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
@@ -84,7 +87,7 @@ def create_lock(path, owner):
     temporary = path.with_name(os.path.basename(temporary_name))
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump({"version": LOCK_VERSION, "pid": owner.pid, "token": owner.token}, stream)
+            json.dump(payload, stream)
         try:
             os.link(temporary, path)
         except FileExistsError:
@@ -100,7 +103,7 @@ def create_lock(path, owner):
             except FileExistsError:
                 return False
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                json.dump({"version": LOCK_VERSION, "pid": owner.pid, "token": owner.token}, stream)
+                json.dump(payload, stream)
         return True
     finally:
         temporary.unlink(missing_ok=True)
@@ -197,6 +200,29 @@ def process_alive(pid):
 def lock_pid(path):
     owner = read_lock(path)
     return owner.pid if owner else read_legacy_pid(path)
+
+
+def hold_path(path):
+    """The file a helper keeps locked for as long as it runs."""
+    return path.with_name(f".{path.name}.held")
+
+
+def live_pid(path):
+    """The PID of the live helper that owns the lock at `path`, or None.
+
+    A helper that died without cleaning up (power loss, a Windows shutdown)
+    leaves its lock behind, and after a reboot its PID is often some other
+    program's. The PID alone then blocked every relogin as "already running".
+    Locks without the ``held`` mark (an older version's) go by PID only.
+    """
+    pid = lock_pid(path)
+    if pid is None or not process_alive(pid):
+        return None
+    try:
+        held = json.loads(path.read_text(encoding="utf-8")).get("held") is True
+    except (OSError, ValueError, AttributeError):
+        held = False
+    return None if held and not fileio.is_held(hold_path(path)) else pid
 
 
 def write_restart_request(path, owner, *, issued_at, expires_at):

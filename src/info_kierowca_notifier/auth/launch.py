@@ -297,8 +297,8 @@ def _clear_stale_lock():
     with fileio.exclusive(AUTO_REFRESH_LOCK):
         if not AUTO_REFRESH_LOCK.exists():
             return None
-        pid = relogin_control.lock_pid(AUTO_REFRESH_LOCK)
-        if pid is not None and relogin_control.process_alive(pid):
+        pid = relogin_control.live_pid(AUTO_REFRESH_LOCK)
+        if pid is not None:
             return pid
         AUTO_REFRESH_LOCK.unlink(missing_ok=True)  # malformed or stale
         return None
@@ -315,6 +315,5 @@ def auto_refresh_in_progress():
     """
     if not AUTO_REFRESH_LOCK.exists():
         return False
-    pid = relogin_control.lock_pid(AUTO_REFRESH_LOCK)
-    return pid is not None and relogin_control.process_alive(pid)
+    return relogin_control.live_pid(AUTO_REFRESH_LOCK) is not None
 
