@@ -17,6 +17,19 @@ TIMESTAMP_RE = re.compile(
 WARSAW_TIMEZONE = ZoneInfo("Europe/Warsaw")
 
 
+def warsaw_timestamp(year, month, day, hour, minute, second, near=None):
+    """Epoch seconds of a Warsaw wall-clock time; ValueError if there is none.
+
+    An SMS prints no UTC offset, so in the hour that repeats when summer time
+    ends its time means two moments. ``near`` (now) picks the closer one.
+    """
+    moment = datetime(year, month, day, hour, minute, second, tzinfo=WARSAW_TIMEZONE)
+    first = moment.timestamp()
+    if near is None:
+        return first
+    return min(first, moment.replace(fold=1).timestamp(), key=lambda stamp: abs(stamp - near))
+
+
 def allowed_messages_origin(url):
     parsed = urlparse(url)
     return parsed.scheme == "https" and (parsed.hostname or "").lower() == "messages.google.com"
@@ -91,14 +104,13 @@ class GoogleMessagesWebProvider:
         return self.target
 
     @staticmethod
-    def _timestamp(date_text, time_text):
+    def _timestamp(date_text, time_text, near=None):
         match = TIMESTAMP_RE.search(f"{date_text} godz. {time_text}")
         if not match:
             return None
         day, month, year, hour, minute, second = map(int, match.groups())
         try:
-            return datetime(year, month, day, hour, minute, second,
-                            tzinfo=WARSAW_TIMEZONE).timestamp()
+            return warsaw_timestamp(year, month, day, hour, minute, second, near=near)
         except (OverflowError, ValueError):
             return None
 
@@ -128,7 +140,7 @@ class GoogleMessagesWebProvider:
             code = candidate.get("code")
             if not isinstance(code, str) or not OTP_RE.fullmatch(code) or code in used_codes:
                 continue
-            stamp = self._timestamp(candidate.get("date", ""), candidate.get("time", ""))
+            stamp = self._timestamp(candidate.get("date", ""), candidate.get("time", ""), near=now)
             if stamp is None:
                 continue
             if (stamp < after_timestamp - tolerance_seconds or
