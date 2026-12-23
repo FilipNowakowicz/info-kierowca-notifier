@@ -7,9 +7,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-23
+Safer automatic booking, and faster booking in Docker. Thanks @tutuu9 for the waiting booking browser (#136). The fixes below are covered by automated tests with simulated answers; they **have not been tried on the live site**.
+
 ### Changed
-- Docker: automatic booking starts from a browser that already waits on the reservation form with the centre and PKK profile filled in, instead of opening a new browser when a slot is found. The form never asks the site for dates while it waits, so it uses no searches. `"booking_standby": false` in `config.json` turns it off; on the desktop it is off unless set to `true`.
-- The booking steps check the page more often, so each step follows the previous one sooner.
+- Docker: automatic booking starts from a browser that already waits on the reservation form with the centre and PKK profile filled in, instead of opening a new browser when a slot is found. The form never asks the site for dates while it waits, so it uses no searches. `"booking_standby": false` in `config.json` turns it off; on the desktop it is off unless set to `true` (#136).
+- The booking steps check the page more often, so each step follows the previous one sooner (#136).
+- When the site's answer to a booking is unclear (a server error, a lost connection or no answer), the reservation may exist. The app now turns "Auto-confirm the reservation" off and sends an urgent push asking you to check info-kierowca.pl. Turn it back on in Settings afterwards. Before, this was reported as a refusal, and a second slot could be booked (#146).
+
+### Fixed
+- Saving a Settings page that was open while the app booked a slot no longer brings back the old exam date, which could lead to booking a later slot (#140).
+- A slow answer to the final booking click is no longer missed after 5 seconds (#142).
+- An exam centre is no longer taken for another whose name contains it, such as "WORD Radom" and "WORD Radom M/E Grójec" (#143).
+- The 15-minute wait after a booking attempt stays 15 minutes when the clocks change (#147).
+- A login lock left behind by a crash or power cut no longer blocks automatic login after a restart (#145).
+- Profil Zaufany SMS codes are accepted in the hour that repeats when summer time ends (#144).
+- A connection cut off in the middle of an answer is treated as a network error, not a crash (#137).
+- "Last successful search" on the dashboard is right when the server and the browser are in different time zones (#148).
+- Docker: changing the PKK profile or category refills the waiting booking form (#141).
+- Docker: a hand-set `booking_standby` is kept when Settings are saved (#139).
+- Docker: `INFO_KIEROWCA_DASHBOARD_URL` from `.env` now reaches the container (#138).
 
 ## [2.7.0] - 2026-12-15
 The Docker version can now run unattended around the clock: it can book, log in by itself with Profil Zaufany, and you can log in with mObywatel from a single phone. Thanks @tutuu9 for building all of it (#126, #127, #128, #129, #130, #131, #132, #133, #134).
