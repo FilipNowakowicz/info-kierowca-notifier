@@ -1621,6 +1621,29 @@ def wait_and_select_exam_type(host, port, exam_type, timeout=15, target=None):
 
 
 
+def _center_key(name):
+    """A centre name as the page scripts' norm() sees it."""
+    return " ".join(str(name or "").split()).lower()
+
+
+def other_center_names(word_name):
+    """Every known centre except `word_name`, as _center_key()s."""
+    try:
+        centers = json.loads(WORD_CENTERS_FILE.read_text(encoding="utf-8"))
+        names = {_center_key(center.get("name")) for center in centers}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []
+    return sorted(names - {"", _center_key(word_name)})
+
+
+def longer_center_names(word_name):
+    """Known centres whose name contains this one: "WORD Radom" is also the
+    start of "WORD Radom M/E Grójec", a different town. Longest first."""
+    wanted = _center_key(word_name)
+    return sorted((name for name in other_center_names(word_name) if wanted and wanted in name),
+                  key=len, reverse=True)
+
+
 def select_word_search_js(word_name):
     """Use the live WORD search combobox to expose a centre not present in the
     initial five nearby cards.
@@ -1630,13 +1653,14 @@ def select_word_search_js(word_name):
     carrying organizationId can be selected exactly.
     """
     return r"""
-(function(wordName) {
+(function(wordName, longerNames, otherNames) {
   const norm = s => String(s || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase('pl-PL');
   const visible = el => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
   const wanted = norm(wordName);
 
   // If the dropdown is open, prefer an exact name; otherwise allow the portal
-  // option to contain the configured name (for minor presentation suffixes).
+  // option to contain the configured name (for minor presentation suffixes),
+  // but never one that names another known centre.
   const options = Array.from(document.querySelectorAll(
     '[role="option"], mat-option, li, [class*="option"], [class*="Option"]'
   )).filter(visible);
@@ -1644,7 +1668,9 @@ def select_word_search_js(word_name):
   if (!option) {
     option = options.find(el => {
       const txt = norm(el.innerText || el.textContent);
-      return wanted && (txt.includes(wanted) || wanted.includes(txt));
+      if (!wanted || !txt || otherNames.includes(txt)) return false;
+      if (longerNames.some(name => txt.includes(name))) return false;
+      return txt.includes(wanted) || wanted.includes(txt);
     });
   }
   if (option) {
@@ -1664,8 +1690,12 @@ def select_word_search_js(word_name):
   input.dispatchEvent(new Event('input', {bubbles:true}));
   input.dispatchEvent(new Event('change', {bubbles:true}));
   return {clicked:false, reason:'word_search_typed'};
-})(%s)
-""" % json.dumps(str(word_name), ensure_ascii=False)
+})(%s, %s, %s)
+""" % (
+        json.dumps(str(word_name), ensure_ascii=False),
+        json.dumps(longer_center_names(word_name), ensure_ascii=False),
+        json.dumps(other_center_names(word_name), ensure_ascii=False),
+    )
 
 
 def wait_and_select_word_search(host, port, word_name, timeout=15, target=None):
@@ -2039,18 +2069,34 @@ def wait_for_page_text(host, port, *parts, timeout=20, target=None):
     return _poll_until_truthy(host, port, page_contains_js(*parts), timeout, target)
 
 
+def summary_matches_js(center, *parts):
+    """page_contains_js() for `parts`, plus the exam centre by its own name: a
+    longer centre name that contains it does not count."""
+    return r"""
+(function(center, longerNames, parts) {
+  const norm = s => String(s || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase('pl-PL');
+  const text = norm(document.body && (document.body.innerText || document.body.textContent));
+  if (!parts.every(p => text.includes(norm(p)))) return false;
+  const rest = longerNames.reduce((t, name) => t.split(name).join(' | '), text);
+  return rest.includes(norm(center));
+})(%s, %s, %s)
+""" % (
+        json.dumps(center, ensure_ascii=False),
+        json.dumps(longer_center_names(center), ensure_ascii=False),
+        json.dumps(list(parts), ensure_ascii=False),
+    )
+
+
 def summary_matches_target(host, port, target, page_target=None, timeout=20):
     dt = datetime.fromisoformat(target["datetime"])
     exam_label = EXAM_TYPE_LABELS_PL.get(target["exam_type"], target["exam_type"])
     # Step 4 is a normal page, not the old change-date modal.  Require the
     # page heading plus every identifying field before an irreversible click.
-    return wait_for_page_text(
-        host, port,
-        "Podsumowanie wstępnej rezerwacji",
+    js = summary_matches_js(
+        target.get("word", ""), "Podsumowanie wstępnej rezerwacji",
         dt.strftime("%d/%m/%Y"), dt.strftime("%H:%M"), exam_label,
-        target.get("word", ""),
-        timeout=timeout, target=page_target,
     )
+    return _poll_until_truthy(host, port, js, timeout, page_target)
 
 
 def _read_target(target_slot_json):
