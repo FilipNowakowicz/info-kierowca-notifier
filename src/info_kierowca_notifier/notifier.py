@@ -721,7 +721,7 @@ def _record_successful_search(dash_status, now_ts=None):
     values = _successful_search_times(dash_status, now_ts)
     values.append(now_ts)
     dash_status["successful_search_times"] = values[-RATE_LIMIT_MAX_SEARCHES:]
-    dash_status["last_successful_search"] = datetime.fromtimestamp(now_ts).isoformat()
+    dash_status["last_successful_search"] = datetime.fromtimestamp(now_ts).astimezone().isoformat()
     dash_status["rate_limit_until"] = None
 
 
