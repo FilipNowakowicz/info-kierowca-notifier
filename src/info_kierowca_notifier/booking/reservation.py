@@ -23,6 +23,7 @@ import argparse
 import json
 import re
 import os
+import select
 import subprocess
 import threading
 import time
@@ -616,6 +617,13 @@ class ReservationCreateObserver:
         request_id = None
         try:
             while not self._stop.is_set():
+                # A quiet page is normal here (the portal thinking about the
+                # create), so wait for data first: reading straight away ended
+                # the observer at the socket's 5s timeout, before the answer
+                # came. In steps, because on Windows stop()'s shutdown() does
+                # not wake a blocked read.
+                if not select.select([self._sock], [], [], 0.2)[0]:
+                    continue
                 msg = json.loads(cdp_client.ws_recv_message(self._sock))
                 method = msg.get("method", "")
                 params = msg.get("params", {})
