@@ -602,6 +602,9 @@ def _maybe_notify_relogin_paused(backoff, login_method):
     push_ntfy("info-kierowca: automatic login paused", body, priority="high")
 
 
+_lock_holds = {}  # owner token -> fileio.hold() descriptor
+
+
 def acquire_lock(owner):
     """Take the relogin lock for `owner`; False if a live helper holds it.
 
@@ -614,21 +617,30 @@ def acquire_lock(owner):
     ensure_state_dir()
     with fileio.exclusive(LOCK_FILE):
         if LOCK_FILE.exists():
-            pid = relogin_control.lock_pid(LOCK_FILE)
-            if pid is not None and relogin_control.process_alive(pid):
+            if relogin_control.live_pid(LOCK_FILE) is not None:
                 return False  # a refresh is already in progress
             LOCK_FILE.unlink(missing_ok=True)  # stale or malformed
         # Remove leftovers before publishing this owner. Once its lock is
         # visible, the dashboard may legitimately write a request for this
         # token. (Requests are token-scoped, so a leftover is harmless anyway.)
         RESTART_REQUEST_FILE.unlink(missing_ok=True)
-        return relogin_control.create_lock(LOCK_FILE, owner)
+        hold = fileio.hold(relogin_control.hold_path(LOCK_FILE))
+        created = relogin_control.create_lock(LOCK_FILE, owner, held=hold is not None)
+        if hold is not None:
+            if created:
+                _lock_holds[owner.token] = hold  # kept until release_lock() or exit
+            else:
+                fileio.release_hold(hold)
+        return created
 
 
 def release_lock(owner):
     if relogin_control.read_lock(LOCK_FILE) == owner:
         relogin_control.clear_restart_request_if_owned(RESTART_REQUEST_FILE, owner)
         relogin_control.clear_if_owned(LOCK_FILE, owner)
+    hold = _lock_holds.pop(owner.token, None)
+    if hold is not None:
+        fileio.release_hold(hold)
 
 
 class ReloginRestartRequested(Exception):

@@ -126,6 +126,7 @@ class GuardedReloginLockTests(unittest.TestCase):
         winners = [owner for won, owner in results if won]
         self.assertEqual(len(winners), 1)
         self.assertEqual(self.control.read_lock(self.lock), winners[0])
+        self.auth_session.release_lock(winners[0])  # Windows can't delete a file still open
 
     def test_the_launcher_keeps_a_live_lock_and_clears_a_dead_one(self):
         self.control.write_lock(self.lock, self.control.ReloginOwner(4242, "live"))

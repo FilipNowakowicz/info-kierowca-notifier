@@ -211,7 +211,8 @@ class ReloginRestartTests(unittest.TestCase):
             auto_refresh_session, "RESTART_REQUEST_FILE", self.request
         ):
             self.assertTrue(auto_refresh_session.acquire_lock(new))
-        self.assertFalse(self.request.exists())
+            self.assertFalse(self.request.exists())
+            auto_refresh_session.release_lock(new)  # Windows can't delete a file still open
 
     def test_cookie_wait_honors_restart_before_browser_work(self):
         chrome = Mock()
