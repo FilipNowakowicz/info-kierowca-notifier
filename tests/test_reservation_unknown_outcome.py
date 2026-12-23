@@ -78,6 +78,7 @@ class UnknownOutcomeTests(CreateFlow):
         self.assertNotIn("rejected", title + body)
         self.assertIn("may exist", body)
         self.assertIn("switched off", body)
+        self.assertIn("current exam date", body)
         self.assertEqual(self.push.call_args.kwargs["click"], reservation.PAYMENT_URL)
 
     def test_a_server_error_or_timeout_stops_booking(self):

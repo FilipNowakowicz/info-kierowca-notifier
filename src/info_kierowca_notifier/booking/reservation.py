@@ -1340,10 +1340,13 @@ def unknown_outcome_message(exam_label, date_str, time_str, center, detail, swit
     ]
     if switched_off:
         lines.append("Auto-confirm is switched off so nothing is booked twice. "
-                     "Turn it back on in Settings once you have checked.")
+                     "Once you have checked, turn it back on in Settings. If the reservation exists, "
+                     "first set your current exam date there to the new one.")
     else:
         lines.append("Auto-confirm could not be stopped automatically: turn off "
-                     "\"Auto-confirm the reservation\" in Settings now, or a second slot may be booked.")
+                     "\"Auto-confirm the reservation\" in Settings now, or a second slot may be booked. "
+                     "If the reservation exists, set your current exam date there to the new one "
+                     "before you turn it back on.")
     return title, "\n".join(lines)
 
 

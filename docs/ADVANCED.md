@@ -289,7 +289,9 @@ already created.
 If the portal gives no clear answer to that request (a timeout, a server error, a lost connection),
 the reservation may or may not exist. The app then switches auto-confirm off and sends an urgent push
 asking you to check your reservations on info-kierowca.pl. Turn it back on in Settings once you have
-checked. A clear refusal (HTTP 4xx) leaves it on.
+checked. If the reservation exists, first set your current exam date in Settings to the new one:
+the app doesn't know about it and would keep comparing slots with the old date. A clear refusal
+(HTTP 4xx) leaves it on.
 
 For these reasons auto-confirm remains experimental and off by default. Test the
 auto-select-only path first and verify that it consistently reaches the correct preliminary summary.
