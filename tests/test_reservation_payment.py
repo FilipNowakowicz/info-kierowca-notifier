@@ -134,6 +134,7 @@ class CreateOutcomeTests(unittest.TestCase):
             mock.patch.object(reservation, "push_ntfy", self.push),
             mock.patch.object(reservation, "update_current_slot_date", self.update),
             mock.patch.object(reservation, "remind_before_deadline", self.remind),
+            mock.patch.object(reservation, "turn_off_auto_confirm", return_value=True),
         ]
         for p in patches:
             p.start()

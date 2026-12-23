@@ -1115,6 +1115,7 @@ def click_confirm_once(host, port, text, timeout=20, target=None,
     deadline = monotonic() + timeout
     reasons_seen = set()
     last_result = None
+    click_unread = False
     while monotonic() < deadline:
         try:
             already = evaluate(host, port, confirm_marker_js("get"), target=target)
@@ -1125,11 +1126,13 @@ def click_confirm_once(host, port, text, timeout=20, target=None,
             continue
         if already:
             return CONFIRM_ALREADY_CLICKED
+        click_unread = False
         try:
             result = evaluate(host, port, confirm_click_js(text), target=target)
         except Exception:
             # The click JS may or may not have run. Only the marker knows, and
             # the next iteration's probe is what reads it.
+            click_unread = True
             sleep(0.5)
             continue
         if isinstance(result, dict) and result.get("clicked"):
@@ -1141,6 +1144,15 @@ def click_confirm_once(host, port, text, timeout=20, target=None,
         # messages immediately before a successful click.
         last_result = result
         sleep(0.5)
+    if click_unread:
+        # Time ran out right after a click with no reply. Unless the page now
+        # says it never fired, never report that as "nothing submitted".
+        try:
+            fired = evaluate(host, port, confirm_marker_js("get"), target=target)
+        except Exception:
+            fired = True
+        if fired:
+            return CONFIRM_ALREADY_CLICKED
     _print_abstention(last_result, reasons_seen)
     return None
 
@@ -1286,6 +1298,56 @@ def update_current_slot_date(new_date_iso):
             f"Booking confirmed, but couldn't update current_slot_date automatically ({e!r}) "
             "— update 'Date of your current booked slot' in Settings yourself."
         )
+
+
+def turn_off_auto_confirm():
+    """Switch auto_confirm_reschedule off in config.json; whether it is off now.
+
+    For a create request whose outcome is unknown: the reservation may exist,
+    and the 15-minute gate alone would let the next hit create a second one.
+    Only the user can tell, by looking at the portal, so booking stays off
+    until they turn it back on in Settings. Like update_current_slot_date(),
+    this changes one key and keeps any other edit made meanwhile.
+    """
+    try:
+        config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        config["auto_confirm_reschedule"] = False
+        write_private_json(CONFIG_FILE, config)
+        return True
+    except Exception as e:
+        print(f"Couldn't switch auto-confirm off in config.json ({e!r}).")
+        return False
+
+
+def create_was_refused(api_result):
+    """Whether the portal clearly refused the create request.
+
+    Only a 4xx says that nothing was booked. A 5xx or a 408 can come from a
+    proxy that gave up while the portal was still creating the reservation.
+    """
+    status = api_result.get("status") if isinstance(api_result, dict) else None
+    return isinstance(status, int) and 400 <= status < 500 and status != 408
+
+
+def unknown_outcome_message(exam_label, date_str, time_str, center, detail, switched_off):
+    """Title and body of the push for a create request without a clear answer."""
+    title = "info-kierowca: booking outcome unknown - check now"
+    lines = [
+        f"The app tried to book {exam_label}, {date_str} at {time_str}, {center}, "
+        f"but got no clear answer ({detail}). The reservation may exist.",
+        "Check your reservations on info-kierowca.pl. If it is there, pay for it in time "
+        "or the portal releases it.",
+    ]
+    if switched_off:
+        lines.append("Auto-confirm is switched off so nothing is booked twice. "
+                     "Once you have checked, turn it back on in Settings. If the reservation exists, "
+                     "first set your current exam date there to the new one.")
+    else:
+        lines.append("Auto-confirm could not be stopped automatically: turn off "
+                     "\"Auto-confirm the reservation\" in Settings now, or a second slot may be booked. "
+                     "If the reservation exists, set your current exam date there to the new one "
+                     "before you turn it back on.")
+    return title, "\n".join(lines)
 
 
 def write_private_json(path, payload):
@@ -2345,7 +2407,9 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
     outcome = observe_post_create(host, port, timeout=10, target=page_target)
     status = outcome.get("status") if isinstance(outcome, dict) else "unknown"
     message = _safe_portal_message(outcome.get("message")) if isinstance(outcome, dict) else ""
-    api_error = isinstance(api_result, dict) and api_result.get("status") is not None and not api_result.get("ok")
+    # Any failed answer, a clear refusal or not: the page must not overrule it.
+    api_error = isinstance(api_result, dict) and not api_result.get("ok") and bool(
+        api_result.get("status") is not None or api_result.get("network_error"))
     api_success = isinstance(api_result, dict) and api_result.get("ok") is True
     topic = read_config().get("ntfy_topic")
     if not api_error and (status == "step5_reached" or api_success):
@@ -2401,26 +2465,35 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
         remind_before_deadline(topic, deadline, exam_label, date_str, time_str,
                                still_active=still_active if reservation_id else None)
         return SELECT_SUBMITTED
-    if api_error:
+    if create_was_refused(api_result):
         api_message = _safe_portal_message(api_result.get("message"))
         print("Portal API rejected the reservation-create request; no further action was taken.")
-        push_title = "info-kierowca: reservation create rejected"
-        push_message = f"Portal rejected the create request: {api_message or ('HTTP ' + str(api_result.get('status')))}"
-    elif status == "portal_message":
-        print("RESERVATION_DIAG create_result=portal_message")
-        print(f"RESERVATION_DIAG portal_message={message!r}")
-        print("Portal displayed a message after the create attempt; no further action was taken.")
-        push_title = "info-kierowca: reservation create was not confirmed"
-        push_message = f"Portal message after create attempt: {message}"
-    else:
-        print("RESERVATION_DIAG create_result=unknown")
-        print("The final create click fired, but no step-5 transition or portal message was observed within 10 seconds.")
-        push_title = "info-kierowca: reservation create attempted — verify browser"
-        push_message = (
-            f"Clicked create for {exam_label} at {date_str}, {time_str}, but the portal result could not be verified. "
-            "Check the open browser before taking any further action."
+        push_ntfy(
+            topic, "info-kierowca: reservation create rejected",
+            f"Portal rejected the create request: {api_message or ('HTTP ' + str(api_result.get('status')))}",
+            priority="urgent",
         )
-    push_ntfy(topic, push_title, push_message, priority="urgent")
+        return SELECT_SUBMITTED
+    # Everything else is unknown, a message on the page included: the probe
+    # matches any text that mentions a reservation, so it proves no refusal.
+    if status == "portal_message":
+        print(f"RESERVATION_DIAG portal_message={message!r}")
+    if api_error and api_result.get("status") is not None:
+        detail = f"HTTP {api_result['status']}"
+        message = _safe_portal_message(api_result.get("message")) or message
+    elif api_error:
+        detail = "the connection failed"
+    else:
+        detail = "no answer was seen"
+    if message:
+        detail += f"; the portal said: {message}"
+    print("RESERVATION_DIAG create_result=unknown")
+    record_confirm_cooldown("UNKNOWN")
+    switched_off = turn_off_auto_confirm()
+    print(f"The reservation may exist. Auto-confirm switched off: {switched_off}.")
+    push_title, push_message = unknown_outcome_message(
+        exam_label, date_str, time_str, center, detail, switched_off)
+    push_ntfy(topic, push_title, push_message, priority="urgent", click=PAYMENT_URL)
     return SELECT_SUBMITTED
 
 

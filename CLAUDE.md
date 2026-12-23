@@ -492,6 +492,11 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   comes from the create response (`deadline_from_payload()`: a near-future timestamp under a
   pay/expiry-like key), else from step-5 text (`payment_text_js()`), else `PAYMENT_WINDOW_MINUTES`
   (30, as reported by the contributor — **not confirmed live**) from the click.
+  Only a 4xx other than 408 counts as a refusal (`create_was_refused()`). Any other answer without a
+  2xx or step 5 (5xx, timeout, lost connection, nothing observed, a message seen only on the page)
+  is unknown: the reservation may exist, so `turn_off_auto_confirm()` sets `auto_confirm_reschedule`
+  to false until the user turns it back on, and a Settings page loaded before that can't undo it
+  (`loaded_auto_confirm_reschedule`).
   `RESERVATION_DIAG create_response_keys=` logs the response's key names, never values, so the
   first live run shows where the portal really puts the deadline. Steps 2, 3 and 4 share that
   button label,
