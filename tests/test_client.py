@@ -1,4 +1,6 @@
 import io
+import socket
+import threading
 import unittest
 import urllib.error
 from unittest import mock
@@ -121,6 +123,37 @@ class DoRequestNetworkErrorTests(unittest.TestCase):
         status, body, _headers = self.request_with(error)
         self.assertEqual(status, 429)
         self.assertEqual(body, b"slow down")
+
+
+class BrokenResponseTests(unittest.TestCase):
+    """Raw answers from a local server, read through the real transport."""
+
+    def request(self, raw):
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            def answer():
+                connection, _ = server.accept()
+                with connection:
+                    connection.recv(65536)
+                    connection.sendall(raw)
+
+            thread = threading.Thread(target=answer, daemon=True)
+            thread.start()
+            url = f"http://127.0.0.1:{server.getsockname()[1]}/"
+            result = client.do_request(url, {"cookies": {}})
+            thread.join(timeout=5)
+        return result
+
+    def test_a_response_cut_short_is_a_network_error(self):
+        status, _, headers = self.request(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n[]")
+        self.assertIsNone(status)
+        self.assertIsNone(headers)
+
+    def test_an_answer_that_is_not_http_is_a_network_error(self):
+        self.assertIsNone(self.request(b"nonsense\r\n\r\n")[0])
+
+    def test_an_error_response_cut_short_keeps_its_status(self):
+        status, body, _ = self.request(b"HTTP/1.1 503 Busy\r\nContent-Length: 100\r\n\r\nab")
+        self.assertEqual((status, body), (503, b""))
 
 
 if __name__ == "__main__":

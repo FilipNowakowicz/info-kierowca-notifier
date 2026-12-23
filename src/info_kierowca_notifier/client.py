@@ -1,4 +1,5 @@
 """HTTP and session-cookie mechanics for info-kierowca.pl."""
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -105,9 +106,15 @@ def do_request(url, session, method="GET", json_body=None):
             parse_set_cookies(resp.headers, session, resp.geturl())
             return resp.status, body, resp.headers
     except urllib.error.HTTPError as e:
-        body = e.read()
+        try:
+            body = e.read()
+        except (OSError, http.client.HTTPException):
+            body = b""  # the status is what callers act on
         return e.code, body, e.headers
-    except (urllib.error.URLError, TimeoutError, OSError, tls_transport.TLSConfigurationError) as e:
+    # HTTPException: the connection broke mid-response, or something other than
+    # HTTP answered (a captive portal, a proxy). It is not an OSError.
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException,
+            tls_transport.TLSConfigurationError) as e:
         return None, str(e).encode(), None
 
 
