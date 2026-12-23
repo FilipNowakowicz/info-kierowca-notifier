@@ -2651,6 +2651,11 @@ def standby_page_ready_js(marker):
     )
 
 
+def _profile_key(config):
+    """What Krok 1 is filled with besides the centre."""
+    return str(config.get("profile_number") or "").strip(), str(config.get("category"))
+
+
 def _cookie_signature(cookies):
     return json.dumps({name: cookies.get(name) for name in sorted(cdp_client.COOKIE_NAMES)})
 
@@ -2743,6 +2748,7 @@ class StandbyBrowser:
         self.filled_at = 0.0
         self.retry_at = 0.0
         self.config = read_config()
+        self.filled_profile = _profile_key(self.config)  # PKK and category in that fill
 
     def run(self):
         next_check = 0.0
@@ -2779,6 +2785,9 @@ class StandbyBrowser:
         self.sync_cookies()
         if self.filled is not None:
             if time.monotonic() - self.filled_at > STANDBY_REFILL_SECONDS:
+                self.filled = None
+            elif self.filled_profile != _profile_key(self.config):
+                print("The PKK profile changed in Settings; filling Krok 1 again.")
                 self.filled = None
             elif not self.page_ready(self.filled):
                 print("The filled Krok 1 is no longer on screen; filling it again.")
@@ -2853,6 +2862,8 @@ class StandbyBrowser:
                 self.host, self.port, {**cookies, "CookieScriptConsent": consent_cookie()}
             )
             self.signature = _cookie_signature(cookies)
+            # Read before the fill: a change during it then counts as one.
+            self.filled_profile = _profile_key(read_config())
             self.navigate()
             if not fill_step1(self.host, self.port, word, page_target=self.page_target):
                 return False
@@ -2919,6 +2930,10 @@ class StandbyBrowser:
             ready = (
                 self.filled is not None
                 and str(target.get("organization_id")) == str(self.filled)
+                # The hit was searched with the PKK and category in config.json
+                # now. Nothing after Krok 1 checks them, so a form filled
+                # before a Settings change would book the old category.
+                and self.filled_profile == _profile_key(read_config())
                 and self.page_ready(self.filled)
             )
             print(f"RESERVATION_DIAG standby prefilled={ready}")

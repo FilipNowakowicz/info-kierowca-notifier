@@ -325,8 +325,10 @@ class StandbyHandleTests(StateFiles):
             reservation.record_confirm_cooldown("LAUNCHED")
         return {"target": HIT, "auto_select": True, "confirm": confirm, "written_at": time.time() - age}
 
-    def handle(self, standby, trigger, ready=True, submit=True, select=reservation.SELECT_SUBMITTED):
+    def handle(self, standby, trigger, ready=True, submit=True, select=reservation.SELECT_SUBMITTED,
+               config=BOOKING_ON):
         with (
+            patch.object(reservation, "read_config", return_value=config),
             patch.object(standby, "sync_cookies") as sync,
             patch.object(standby, "page_ready", return_value=ready),
             patch.object(standby, "reload_and_fill", return_value=True) as refill,
@@ -354,6 +356,29 @@ class StandbyHandleTests(StateFiles):
     def test_a_hit_at_another_centre_is_filled_for_that_centre(self):
         _, refill, _, _ = self.handle(self.browser(filled=7), self.hand_over())
         self.assertEqual(refill.call_args.args, (HIT["word"], 43))
+
+    def test_a_form_filled_for_another_pkk_or_category_is_filled_again_first(self):
+        for change in ({"profile_number": "2"}, {"category": 6}):
+            with self.subTest(change=change):
+                _, refill, submit_step1, _ = self.handle(
+                    self.browser(), self.hand_over(), config={**BOOKING_ON, **change})
+                refill.assert_called_once()
+                submit_step1.assert_called_once()
+
+    def test_a_pkk_changed_in_settings_drops_the_waiting_fill(self):
+        for config, filled in ((BOOKING_ON, 43), ({**BOOKING_ON, "profile_number": "2"}, None)):
+            with self.subTest(config=config):
+                standby = self.browser()
+                standby.filled_at = time.monotonic()
+                with (
+                    patch.object(reservation, "SERVICE_MODE", True),
+                    patch.object(reservation, "read_config", return_value=config),
+                    patch.object(reservation.cdp_client, "browser_ws_url"),
+                    patch.object(standby, "sync_cookies"),
+                    patch.object(standby, "page_ready", return_value=True),
+                ):
+                    self.assertTrue(standby.healthy())
+                self.assertEqual(standby.filled, filled)
 
     def test_nothing_submitted_means_back_to_waiting_at_once(self):
         outcome, *_ = self.handle(self.browser(), self.hand_over(), select=reservation.SELECT_ABANDONED)
