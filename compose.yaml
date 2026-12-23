@@ -18,6 +18,9 @@ services:
     environment:
       # Extra Host names the dashboard accepts, e.g. a VPN name. Empty: loopback only.
       INFO_KIEROWCA_ALLOWED_HOSTS: ${INFO_KIEROWCA_ALLOWED_HOSTS:-}
+      # Optional https address of the dashboard as the phone reaches it, for the
+      # mObywatel login reminder. Empty: https on the first allowed host above.
+      INFO_KIEROWCA_DASHBOARD_URL: ${INFO_KIEROWCA_DASHBOARD_URL:-}
       # Optional wake-up alarm for a new reservation (Pushover emergency priority).
       INFO_KIEROWCA_PUSHOVER_TOKEN: ${INFO_KIEROWCA_PUSHOVER_TOKEN:-}
       INFO_KIEROWCA_PUSHOVER_USER: ${INFO_KIEROWCA_PUSHOVER_USER:-}
