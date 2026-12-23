@@ -1068,6 +1068,14 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
             payload.setdefault("pz_username", previous.get("pz_username", ""))
             if container_pz_mode():
                 apply_container_pz(payload)
+            # A booking moves current_slot_date while a Settings page may be
+            # open. If the user left the date as the page loaded it, keep the
+            # newer one: writing the old date back would let the next poll
+            # book a second slot that is later than the one just booked.
+            loaded_date = payload.get("loaded_current_slot_date")
+            if (loaded_date and previous.get("current_slot_date")
+                    and payload.get("current_slot_date") == loaded_date):
+                payload["current_slot_date"] = previous["current_slot_date"]
             config = build_config(payload)
         except ValueError as e:
             self._send_json(400, {"ok": False, "error": str(e)})
