@@ -339,6 +339,34 @@ class ConcurrentWriterTests(UnresolvedCase):
         self.save_settings()
         self.assertEqual(self.config()["current_slot_date"], "2026-12-12")
 
+    def test_a_login_does_not_bring_back_the_date_before_a_booking(self):
+        def booked_meanwhile(*_args):  # while the keyring is open
+            with redirect_stdout(io.StringIO()):
+                self.assertTrue(reservation.update_current_slot_date("2026-12-12"))
+
+        def login():
+            handler = app.AppHandler.__new__(app.AppHandler)
+            handler._read_json_body = lambda: {
+                "login_method": "profil_zaufany", "pz_username": "u", "pz_password": "p"}
+            handler._send_json = mock.Mock()
+            with (
+                mock.patch.object(notifier, "CONFIG_FILE", self.config_file),
+                mock.patch.object(app.AppHandler, "logger", mock.Mock()),
+                mock.patch.object(app.auth_launch, "trigger_auto_refresh",
+                                  return_value=app.auth_launch.TRIGGER_MANUAL_RETRY_LAUNCHED) as launched,
+            ):
+                handler._handle_login_start()
+            return handler._send_json.call_args.args[0], launched.called
+
+        with mock.patch.object(app.credential_store, "SecureCredentialStore") as store:
+            store.return_value.save.side_effect = booked_meanwhile
+            self.assertEqual(login(), (503, False))
+            self.assertEqual(self.config()["current_slot_date"], "2026-12-12")
+            store.return_value.save.side_effect = None
+            self.assertEqual(login(), (200, True))
+        self.assertEqual(self.config()["current_slot_date"], "2026-12-12")
+        self.assertEqual(self.config()["login_method"], "profil_zaufany")
+
     def test_a_failed_settings_save_leaves_the_block(self):
         self.write_gate("UNKNOWN", slot="s", reported=True)
         self.save_settings(auto_confirm_reschedule=False)
