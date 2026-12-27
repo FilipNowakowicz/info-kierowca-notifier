@@ -287,11 +287,18 @@ the portal. Closing the browser after this click does not undo a reservation tha
 already created.
 
 If the portal gives no clear answer to that request (a timeout, a server error, a lost connection),
-the reservation may or may not exist. The app then switches auto-confirm off and sends an urgent push
-asking you to check your reservations on info-kierowca.pl. Turn it back on in Settings once you have
-checked. If the reservation exists, first set your current exam date in Settings to the new one:
-the app doesn't know about it and would keep comparing slots with the old date. A clear refusal
-(HTTP 4xx) leaves it on.
+the reservation may or may not exist. The same goes if the app, the computer or the container stops
+right after the click. The app then switches auto-confirm off and sends an urgent push:
+
+1. Check your reservations on info-kierowca.pl.
+2. If the reservation exists, set your current exam date in Settings to the new one. The app doesn't
+   know about it and would keep comparing slots with the old date.
+3. Turn auto-confirm back on in Settings. Until you do, the app books nothing on its own, even after
+   a restart. Editing `config.json` by hand does not lift this.
+
+The app also stops this way if it made the reservation but could not save the new date. A clear
+refusal (HTTP 4xx) or a cancellation by the portal leaves auto-confirm on. Turning auto-confirm off
+while a booking is running stops it, as long as the final button has not been clicked yet.
 
 For these reasons auto-confirm remains experimental and off by default. Test the
 auto-select-only path first and verify that it consistently reaches the correct preliminary summary.

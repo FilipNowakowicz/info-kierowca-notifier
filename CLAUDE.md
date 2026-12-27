@@ -496,7 +496,14 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   2xx or step 5 (5xx, timeout, lost connection, nothing observed, a message seen only on the page)
   is unknown: the reservation may exist, so `turn_off_auto_confirm()` sets `auto_confirm_reschedule`
   to false until the user turns it back on, and a Settings page loaded before that can't undo it
-  (`loaded_auto_confirm_reschedule`).
+  (`loaded_auto_confirm_reschedule`). A 4xx while the page reached step 5 is unknown too.
+  The stop itself is the gate file, not that config write: `unresolved_booking()` is set while its
+  outcome is `PENDING`/`CREATE_CLICKED` (a helper that died after the click leaves these),
+  `UNKNOWN` or `DATE_NOT_SAVED`, and `_arm_confirm()` refuses for as long as it is, whatever its
+  age. So every path after the click must record a settled outcome (`REFUSED`, `NOT_CLICKED`,
+  `CREATED`, ...). `report_unresolved_booking()` runs before each poll, turns a leftover older than
+  `HELPER_FINISH_SECONDS` into `UNKNOWN`, and repeats the push until one is delivered. Only turning
+  auto-confirm on in Settings clears it (`clear_unresolved_booking()`).
   `RESERVATION_DIAG create_response_keys=` logs the response's key names, never values, so the
   first live run shows where the portal really puts the deadline. Steps 2, 3 and 4 share that
   button label,

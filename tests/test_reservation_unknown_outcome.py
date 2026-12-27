@@ -113,8 +113,12 @@ class UnknownOutcomeTests(CreateFlow):
     def test_the_user_is_told_when_the_switch_could_not_be_saved(self):
         with mock.patch.object(reservation, "turn_off_auto_confirm", return_value=False):
             self.run_flow({"status": 504, "ok": False, "message": ""})
-        self.assertIn("turn off", self.push.call_args.args[2].lower())
+        self.assertIn("turn it off, save, and turn it on again", self.push.call_args.args[2])
         self.assertNotIn("switched off", self.push.call_args.args[2])
+
+    def test_a_refusal_with_the_confirmation_step_on_screen_is_unknown(self):
+        self.run_flow({"status": 401, "ok": False, "message": ""}, "step5_reached")
+        self.assert_booking_stopped()
 
 
 class KnownOutcomeTests(CreateFlow):

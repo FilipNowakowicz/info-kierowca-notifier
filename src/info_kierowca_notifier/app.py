@@ -1090,6 +1090,14 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
         except ValueError as e:
             self._send_json(400, {"ok": False, "error": str(e)})
             return
+        if config["auto_confirm_reschedule"] and not previous.get("auto_confirm_reschedule"):
+            # Turned back on: the user has checked the portal. Before the
+            # config is saved, or a poll in between would switch it off again.
+            try:
+                open_logged_in_browser.clear_unresolved_booking()
+            except OSError:
+                self._send_json(503, {"ok": False, "error": "Could not save settings. Try again."})
+                return
         password = payload.get("pz_password")
         try:
             if container_pz_mode():
