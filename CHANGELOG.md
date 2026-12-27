@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- If the app, the computer or the container stops right after the final booking click, the app now treats the booking as unknown: it asks you to check info-kierowca.pl and books nothing more until you turn "Auto-confirm the reservation" back on in Settings. Before, a second slot could be booked after 15 minutes.
+- The same stop applies when a reservation was made but its date could not be saved. The push says so and asks you to set the date.
+- A refused booking request is reported as unknown, not rejected, when the page still moved on to the confirmation step or the session had expired (401).
+- A Settings save at the same moment as a booking can no longer bring back the old exam date.
+- Turning auto-confirm off while a booking is running now stops the final click.
+
 ## [2.8.0] - 2026-12-23
 Safer automatic booking, and faster booking in Docker. Thanks @tutuu9 for the waiting booking browser (#136). The fixes below are covered by automated tests with simulated answers; they **have not been tried on the live site**.
 

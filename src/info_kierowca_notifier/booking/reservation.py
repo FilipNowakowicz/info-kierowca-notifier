@@ -494,6 +494,7 @@ def wait_and_click_enabled(host, port, text, timeout=20, target=None, strict=Fal
 CONFIRM_MARKER_KEY = "__ikw_confirm_click_fired"
 CONFIRM_CLICKED = "clicked"
 CONFIRM_ALREADY_CLICKED = "already_clicked"
+CONFIRM_SWITCHED_OFF = "switched_off"
 
 CONFIRM_MARKER_JS = """
 function __ikw_confirmMarker(action) {
@@ -1100,12 +1101,14 @@ def reset_confirm_marker(host, port, target=None, evaluate=None):
 
 
 def click_confirm_once(host, port, text, timeout=20, target=None,
-                       evaluate=None, sleep=None, monotonic=None):
+                       evaluate=None, sleep=None, monotonic=None, still_wanted=None):
     """Click CONFIRM_SUMMARY_TEXT at most once, ever.
 
     Returns CONFIRM_CLICKED (we saw the click land), CONFIRM_ALREADY_CLICKED (a
     click fired but its response was lost — treat the submit as attempted and
     verify rather than retry), or None (never clicked; nothing was submitted).
+    ``still_wanted`` is asked right before every click; when it says no, the
+    result is CONFIRM_SWITCHED_OFF and nothing was submitted either.
     The clock/evaluate/sleep hooks exist so the retry logic can be tested
     without a browser.
     """
@@ -1126,6 +1129,8 @@ def click_confirm_once(host, port, text, timeout=20, target=None,
             continue
         if already:
             return CONFIRM_ALREADY_CLICKED
+        if still_wanted is not None and not still_wanted():
+            return CONFIRM_SWITCHED_OFF
         click_unread = False
         try:
             result = evaluate(host, port, confirm_click_js(text), target=target)
@@ -1289,15 +1294,23 @@ def update_current_slot_date(new_date_iso):
     from.
     """
     try:
-        config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        config["current_slot_date"] = new_date_iso
-        write_private_json(CONFIG_FILE, config)
+        with fileio.exclusive(CONFIG_FILE):  # Settings saves take it too
+            config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            config["current_slot_date"] = new_date_iso
+            write_private_json(CONFIG_FILE, config, durable=True)
         print(f"Updated current_slot_date to {new_date_iso} in config.json.")
+        return True
     except Exception as e:
         print(
             f"Booking confirmed, but couldn't update current_slot_date automatically ({e!r}) "
             "— update 'Date of your current booked slot' in Settings yourself."
         )
+        return False
+
+
+def auto_confirm_enabled():
+    """Whether auto-confirm is on in config.json right now; an unreadable file is a no."""
+    return bool(read_config().get("auto_confirm_reschedule"))
 
 
 def turn_off_auto_confirm():
@@ -1306,14 +1319,20 @@ def turn_off_auto_confirm():
     For a create request whose outcome is unknown: the reservation may exist,
     and the 15-minute gate alone would let the next hit create a second one.
     Only the user can tell, by looking at the portal, so booking stays off
-    until they turn it back on in Settings. Like update_current_slot_date(),
-    this changes one key and keeps any other edit made meanwhile.
+    until they turn it back on in Settings. The unresolved gate file is what
+    stops the booking (see unresolved_booking()); this makes the switch in
+    Settings show it, so a failure here is not a way around the stop. Like
+    update_current_slot_date(), this changes one key and keeps any other edit
+    made meanwhile. Settings clears the gate under the same lock, so a user who
+    has just turned auto-confirm back on is not overruled.
     """
     try:
-        config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        config["auto_confirm_reschedule"] = False
-        write_private_json(CONFIG_FILE, config)
-        return True
+        with fileio.exclusive(CONFIG_FILE):
+            config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            if config.get("auto_confirm_reschedule") and unresolved_booking():
+                config["auto_confirm_reschedule"] = False
+                write_private_json(CONFIG_FILE, config)
+        return not config.get("auto_confirm_reschedule")
     except Exception as e:
         print(f"Couldn't switch auto-confirm off in config.json ({e!r}).")
         return False
@@ -1323,34 +1342,49 @@ def create_was_refused(api_result):
     """Whether the portal clearly refused the create request.
 
     Only a 4xx says that nothing was booked. A 5xx or a 408 can come from a
-    proxy that gave up while the portal was still creating the reservation.
+    proxy that gave up while the portal was still creating the reservation,
+    and after a 401 the page may renew the session and send the request again.
     """
     status = api_result.get("status") if isinstance(api_result, dict) else None
-    return isinstance(status, int) and 400 <= status < 500 and status != 408
+    return isinstance(status, int) and 400 <= status < 500 and status not in (401, 408)
 
 
-def unknown_outcome_message(exam_label, date_str, time_str, center, detail, switched_off):
+def booking_stopped_lines(switched_off):
+    """What the user has to do before the app books again on its own."""
+    line = ("Then turn \"Auto-confirm the reservation\" back on in Settings: "
+            "until you do, the app books nothing on its own.")
+    if not switched_off:
+        line += " If it still shows as on, turn it off, save, and turn it on again."
+    return line
+
+
+def unknown_outcome_message(slot, detail, switched_off):
     """Title and body of the push for a create request without a clear answer."""
     title = "info-kierowca: booking outcome unknown - check now"
     lines = [
-        f"The app tried to book {exam_label}, {date_str} at {time_str}, {center}, "
+        f"The app tried to book {slot}, "
         f"but got no clear answer ({detail}). The reservation may exist.",
         "Check your reservations on info-kierowca.pl. If it is there, pay for it in time "
         "or the portal releases it.",
     ]
-    if switched_off:
-        lines.append("Auto-confirm is switched off so nothing is booked twice. "
-                     "Once you have checked, turn it back on in Settings. If the reservation exists, "
-                     "first set your current exam date there to the new one.")
-    else:
-        lines.append("Auto-confirm could not be stopped automatically: turn off "
-                     "\"Auto-confirm the reservation\" in Settings now, or a second slot may be booked. "
-                     "If the reservation exists, set your current exam date there to the new one "
-                     "before you turn it back on.")
+    lines.append(
+        ("Auto-confirm is switched off" if switched_off else "Automatic booking is stopped")
+        + " so nothing is booked twice. If the reservation exists, first set your current "
+        "exam date in Settings to the new one. " + booking_stopped_lines(switched_off))
     return title, "\n".join(lines)
 
 
-def write_private_json(path, payload):
+def date_not_saved_line(date_str, switched_off):
+    """For a created reservation whose date config.json does not have."""
+    return (
+        f"The app could not save the new exam date, so "
+        f"{'auto-confirm is switched off' if switched_off else 'automatic booking is stopped'}. "
+        f"Set your current exam date in Settings to {date_str} first. "
+        + booking_stopped_lines(switched_off)
+    )
+
+
+def write_private_json(path, payload, durable=False):
     """Atomic replace via a temp file that is owner-only from the moment it
     exists.
 
@@ -1361,15 +1395,22 @@ def write_private_json(path, payload):
     the write took, world-readable on a multi-user box. os.open() with an
     explicit mode closes both, the same way transaction.DiagnosticRecorder.save()
     already does for its trace files. The trailing chmod stays for the case
-    where `path` already existed with looser permissions.
+    where `path` already existed with looser permissions. The thread id keeps
+    the poller and a Settings request, which share a process, off each other's
+    temp file. durable=True returns only once a power cut can't undo the write.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             stream.write(json.dumps(payload, indent=2))
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
         fileio.replace(tmp, path)
+        if durable:
+            fileio.sync_directory(path.parent)
     except Exception:
         try:
             os.unlink(tmp)
@@ -1381,7 +1422,124 @@ def write_private_json(path, payload):
     return path
 
 
-def record_confirm_cooldown(outcome="PENDING"):
+# Gate outcomes after which a reservation may exist that config.json does not
+# know about. PENDING and CREATE_CLICKED are written around the create click
+# and replaced as soon as the outcome is known, so one that stays means the
+# helper died in between (a shutdown, a container restart, a crash).
+_GATE_IN_FLIGHT = ("PENDING", "CREATE_CLICKED")
+_GATE_STOPPED = ("UNKNOWN", "DATE_NOT_SAVED")
+_GATE_DAMAGED = "DAMAGED"  # never written: the file is there but makes no sense
+# Longer than a live helper can need from the click to its outcome (about 4.5
+# minutes with every timeout used up), and well inside the 15-minute gate.
+HELPER_FINISH_SECONDS = 420
+
+
+def unresolved_booking():
+    """The gate file's content if the last create click has no settled outcome.
+
+    booking.launch does not arm another confirm while this is set, however old
+    it is. clear_unresolved_booking() ends it. An in-flight outcome without a
+    "slot" is from 2.8.0 or older and doesn't count: those versions also left
+    CREATE_CLICKED after a plain refusal and PENDING when the button was never
+    clicked. Raises OSError if the file exists but can't be read, which proves
+    nothing.
+    """
+    try:
+        raw = RESCHEDULE_CONFIRM_COOLDOWN_FILE.read_text(encoding="utf-8").strip()
+        if raw and not raw.startswith("{"):
+            datetime.fromisoformat(raw)  # all that the oldest versions wrote
+            return None
+        gate = json.loads(raw)
+        outcome = gate["outcome"]
+        datetime.fromisoformat(gate["attempted_at"])
+    except FileNotFoundError:
+        return None
+    except (ValueError, KeyError, TypeError):
+        return {"outcome": _GATE_DAMAGED}
+    if outcome in _GATE_STOPPED or (outcome in _GATE_IN_FLIGHT and gate.get("slot")):
+        return gate
+    return None
+
+
+def _move_gate(expected, **changes):
+    """Change an unresolved gate that is still in one of the `expected`
+    outcomes; the new content, or None if somebody else has settled it."""
+    with fileio.exclusive(RESCHEDULE_CONFIRM_COOLDOWN_FILE):
+        gate = unresolved_booking()
+        if gate is None or gate["outcome"] not in expected:
+            return None
+        gate = {"attempted_at": datetime.now(timezone.utc).isoformat(), **gate, **changes}
+        write_private_json(RESCHEDULE_CONFIRM_COOLDOWN_FILE, gate, durable=True)
+        return gate
+
+
+def clear_unresolved_booking():
+    """The user has checked the portal and turned auto-confirm back on.
+
+    Keeps the attempt's time, so its 15-minute gate still runs out normally.
+    A click that has not been reported to the user yet is left alone. Raises
+    OSError if the file can't be written.
+    """
+    _move_gate((*_GATE_STOPPED, _GATE_DAMAGED), outcome="CHECKED_BY_USER")
+
+
+def _mark_reported():
+    """Don't push this one again. Best-effort: a repeated push does no harm."""
+    try:
+        _move_gate(_GATE_STOPPED, reported=True)
+    except OSError as e:
+        print(f"Couldn't note that the unclear booking was reported ({e!r}).")
+
+
+def report_unresolved_booking(helpers_gone=False):
+    """Tell the user about a create click nobody has settled; True if one is open.
+
+    Called by the notifier before every poll, so it also covers a helper that
+    died with the app or the container, a push that failed, and a config.json
+    that could not be written when the helper tried. ``helpers_gone`` says that
+    no helper can be running, so there is nothing to wait for.
+    """
+    gate = unresolved_booking()
+    if gate is None:
+        return False
+    if gate["outcome"] in _GATE_IN_FLIGHT:
+        try:
+            age = time.time() - datetime.fromisoformat(gate["attempted_at"]).timestamp()
+        except (KeyError, TypeError, ValueError):
+            age = None
+        if not helpers_gone and age is not None and 0 <= age < HELPER_FINISH_SECONDS:
+            return True  # its helper may still be working on it
+        gate = _move_gate(_GATE_IN_FLIGHT, outcome="UNKNOWN",
+                          detail="the app stopped before it saw the answer")
+    elif gate["outcome"] == _GATE_DAMAGED:
+        gate = _move_gate((_GATE_DAMAGED,), outcome="UNKNOWN",
+                          detail="its record of the last attempt is damaged")
+    if gate is None:
+        return False  # settled a moment ago
+    switched_off = not auto_confirm_enabled() or turn_off_auto_confirm()
+    if gate.get("reported"):
+        return True
+    if gate["outcome"] == "DATE_NOT_SAVED":
+        title = "info-kierowca: RESERVED - pay in time"
+        body = (f"Reserved: {gate['slot']}. Pay on info-kierowca.pl in time or the portal releases it.\n"
+                + date_not_saved_line(gate.get("date", "the new one"), switched_off))
+    else:
+        title, body = unknown_outcome_message(
+            gate.get("slot") or "an exam slot", gate.get("detail") or "no answer was seen", switched_off)
+    if push_ntfy(read_config().get("ntfy_topic"), title, body, priority="urgent", click=PAYMENT_URL).ok:
+        _mark_reported()
+    return True
+
+
+def _checked_by_user():
+    try:
+        gate = json.loads(RESCHEDULE_CONFIRM_COOLDOWN_FILE.read_text(encoding="utf-8"))
+        return gate["outcome"] == "CHECKED_BY_USER"
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def record_confirm_cooldown(outcome="PENDING", **details):
     """Arm/refresh the 15-minute confirm gate, and say whether it is armed.
 
     Returns True only when the file is actually on disk with the new
@@ -1394,8 +1552,11 @@ def record_confirm_cooldown(outcome="PENDING"):
     click submit for the same reason.
     """
     try:
-        payload = {"attempted_at": datetime.now(timezone.utc).isoformat(), "outcome": outcome}
-        write_private_json(RESCHEDULE_CONFIRM_COOLDOWN_FILE, payload)
+        payload = {"attempted_at": datetime.now(timezone.utc).isoformat(), "outcome": outcome, **details}
+        with fileio.exclusive(RESCHEDULE_CONFIRM_COOLDOWN_FILE):
+            if outcome in ("CREATE_CLICKED", "UNKNOWN") and _checked_by_user():
+                return True  # a helper that was very late: the user knows more
+            write_private_json(RESCHEDULE_CONFIRM_COOLDOWN_FILE, payload, durable=True)
         return True
     except Exception as e:
         print(
@@ -1422,19 +1583,20 @@ def release_confirm_cooldown():
     started by hand, and must stay up for its full 15 minutes.
     """
     try:
-        try:
-            raw = RESCHEDULE_CONFIRM_COOLDOWN_FILE.read_text(encoding="utf-8")
-        except FileNotFoundError:
+        with fileio.exclusive(RESCHEDULE_CONFIRM_COOLDOWN_FILE):
+            try:
+                raw = RESCHEDULE_CONFIRM_COOLDOWN_FILE.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return True
+            try:
+                outcome = json.loads(raw).get("outcome")
+            except (ValueError, AttributeError):
+                outcome = None
+            if outcome != "LAUNCHED":
+                print("Leaving the confirm-reschedule cooldown armed: it belongs to a submit attempt.")
+                return False
+            fileio.unlink(RESCHEDULE_CONFIRM_COOLDOWN_FILE)
             return True
-        try:
-            outcome = json.loads(raw).get("outcome")
-        except (ValueError, AttributeError):
-            outcome = None
-        if outcome != "LAUNCHED":
-            print("Leaving the confirm-reschedule cooldown armed: it belongs to a submit attempt.")
-            return False
-        fileio.unlink(RESCHEDULE_CONFIRM_COOLDOWN_FILE)
-        return True
     except Exception as e:
         print(f"Couldn't clear the confirm-reschedule cooldown file ({e!r}).")
         return False
@@ -2306,6 +2468,7 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
     exam_label = EXAM_TYPE_LABELS_PL.get(target["exam_type"], target["exam_type"])
     date_str, time_str = dt.strftime("%d/%m/%Y"), dt.strftime("%H:%M")
     center = target["word"]
+    slot = f"{exam_label}, {date_str} at {time_str}, {center}"
     print(f"Looking for {exam_label} at {time_str} on {date_str} ({center})...")
 
     if not wait_and_expand_date(host, port, date_str, timeout=20, target=page_target):
@@ -2345,7 +2508,7 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
     if not target_beats_current_slot(dt):
         print("Target no longer beats current_slot_date — NOT creating a reservation.")
         abandon(); return
-    if not record_confirm_cooldown():
+    if not record_confirm_cooldown("PENDING", slot=slot):
         print("Couldn't arm repeat-confirm safety gate — NOT creating a reservation.")
         return
 
@@ -2360,17 +2523,28 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
     except Exception as exc:
         print(f"RESERVATION_DIAG create_observer=unavailable error={repr(exc)[:240]}")
 
+    def still_wanted():
+        """Settings may have changed since this attempt started."""
+        config = read_config()
+        return bool(config.get("auto_confirm_reschedule")) and target_beats_current_slot(dt, config)
+
     timing("create_click")
-    result = click_confirm_once(host, port, "Zapisz i przejdź dalej", target=page_target)
+    result = click_confirm_once(host, port, "Zapisz i przejdź dalej", target=page_target,
+                                still_wanted=still_wanted)
     created_at = datetime.now()
-    if result is None:
+    if result in (None, CONFIRM_SWITCHED_OFF):
         if api_observer:
             api_observer.stop()
+        record_confirm_cooldown("NOT_CLICKED")
+        if result == CONFIRM_SWITCHED_OFF:
+            print("Auto-confirm is off now, or the slot no longer beats current_slot_date — "
+                  "NOT creating a reservation.")
+            return SELECT_ON_SUMMARY
         print("Couldn't click the final reservation-create button automatically.")
         # Most likely nothing fired, but the page is left for a person to
         # look at rather than reset: SELECT_SUBMITTED keeps standby away.
         return SELECT_SUBMITTED
-    record_confirm_cooldown("CREATE_CLICKED")
+    record_confirm_cooldown("CREATE_CLICKED", slot=slot)
     print("Reservation create was clicked once. Observing the API response and portal without further interaction...")
 
     api_result = api_observer.wait(timeout=10) if api_observer else None
@@ -2438,17 +2612,26 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
             push_ntfy(topic, push_title, push_message, priority="high", click=PAYMENT_URL)
             return SELECT_CANCELLED
         # The reservation now exists: stop the next poll from chasing anything
-        # that is not earlier than it, and mark the gate with the outcome.
-        record_confirm_cooldown("CREATED")
+        # that is not earlier than it, and mark the gate with the outcome. The
+        # gate comes second: dying in between must not look settled.
         previous_slot_date = read_config().get("current_slot_date")
         booked_slot_date = dt.date().isoformat()
-        update_current_slot_date(booked_slot_date)
+        date_saved = update_current_slot_date(booked_slot_date)
+        if date_saved:
+            record_confirm_cooldown("CREATED")
+        else:
+            record_confirm_cooldown("DATE_NOT_SAVED", slot=slot, date=date_str)
+            switched_off = turn_off_auto_confirm()
         push_title, push_message = reservation_created_message(
             exam_label, date_str, time_str, center, deadline, source,
             datetime.now(), ui_confirmed=ui_confirmed,
             status_verified=state == RESERVATION_ACTIVE,
         )
-        push_ntfy(topic, push_title, push_message, priority="urgent", click=PAYMENT_URL, alarm=True)
+        if not date_saved:
+            push_message += "\n" + date_not_saved_line(date_str, switched_off)
+        pushed = push_ntfy(topic, push_title, push_message, priority="urgent", click=PAYMENT_URL, alarm=True)
+        if not date_saved and pushed.ok:
+            _mark_reported()
 
         def still_active():
             fields = fetch_reservation_status(reservation_id)
@@ -2459,13 +2642,22 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
                 update_current_slot_date(previous_slot_date)
             title, body = reservation_cancelled_message(
                 exam_label, date_str, time_str, center, fields.get("cancellationReason"))
+            if not date_saved:
+                try:
+                    _move_gate(("DATE_NOT_SAVED",), outcome="CANCELLED_BY_PORTAL")
+                except OSError as e:
+                    print(f"Couldn't settle the confirm gate ({e!r}).")
+                body += " To let the app book again, turn auto-confirm back on in Settings."
             push_ntfy(topic, title, body, priority="high", click=PAYMENT_URL)
             return False
 
         remind_before_deadline(topic, deadline, exam_label, date_str, time_str,
                                still_active=still_active if reservation_id else None)
         return SELECT_SUBMITTED
-    if create_was_refused(api_result):
+    # A refusal and the confirmation step contradict each other (the page may
+    # have repeated the request after, say, a 401), so that is unknown too.
+    if create_was_refused(api_result) and status != "step5_reached":
+        record_confirm_cooldown("REFUSED")
         api_message = _safe_portal_message(api_result.get("message"))
         print("Portal API rejected the reservation-create request; no further action was taken.")
         push_ntfy(
@@ -2487,13 +2679,16 @@ def try_select_target_slot(host, port, target_slot_json, confirm=False, page_tar
         detail = "no answer was seen"
     if message:
         detail += f"; the portal said: {message}"
+    if status == "step5_reached":
+        detail += "; the page moved on to the confirmation step"
     print("RESERVATION_DIAG create_result=unknown")
-    record_confirm_cooldown("UNKNOWN")
+    record_confirm_cooldown("UNKNOWN", slot=slot, detail=detail)
     switched_off = turn_off_auto_confirm()
     print(f"The reservation may exist. Auto-confirm switched off: {switched_off}.")
     push_title, push_message = unknown_outcome_message(
-        exam_label, date_str, time_str, center, detail, switched_off)
-    push_ntfy(topic, push_title, push_message, priority="urgent", click=PAYMENT_URL)
+        slot, detail, switched_off)
+    if push_ntfy(topic, push_title, push_message, priority="urgent", click=PAYMENT_URL).ok:
+        _mark_reported()
     return SELECT_SUBMITTED
 
 

@@ -82,7 +82,7 @@ class UnknownOutcomeTests(CreateFlow):
         self.assertEqual(self.push.call_args.kwargs["click"], reservation.PAYMENT_URL)
 
     def test_a_server_error_or_timeout_stops_booking(self):
-        for status in (408, 500, 502, 503, 504):
+        for status in (401, 408, 500, 502, 503, 504):
             with self.subTest(status=status):
                 self.config_file.write_text(json.dumps(CONFIG), encoding="utf-8")
                 result = self.run_flow({"status": status, "ok": False, "message": ""})
@@ -113,13 +113,17 @@ class UnknownOutcomeTests(CreateFlow):
     def test_the_user_is_told_when_the_switch_could_not_be_saved(self):
         with mock.patch.object(reservation, "turn_off_auto_confirm", return_value=False):
             self.run_flow({"status": 504, "ok": False, "message": ""})
-        self.assertIn("turn off", self.push.call_args.args[2].lower())
+        self.assertIn("turn it off, save, and turn it on again", self.push.call_args.args[2])
         self.assertNotIn("switched off", self.push.call_args.args[2])
+
+    def test_a_refusal_with_the_confirmation_step_on_screen_is_unknown(self):
+        self.run_flow({"status": 401, "ok": False, "message": ""}, "step5_reached")
+        self.assert_booking_stopped()
 
 
 class KnownOutcomeTests(CreateFlow):
     def test_a_clear_refusal_keeps_booking_on(self):
-        for status in (400, 401, 409, 422, 429):
+        for status in (400, 403, 409, 422, 429):
             with self.subTest(status=status):
                 self.run_flow({"status": status, "ok": False, "message": "Termin zajęty"})
                 self.assertEqual(self.config(), CONFIG)

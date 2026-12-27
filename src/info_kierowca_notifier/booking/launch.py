@@ -224,6 +224,13 @@ def _arm_confirm(logger, config):
     gate when it may. Shared by the cold launch and the standby hand-over."""
     if not (config.get("auto_select_slot", False) and config.get("auto_confirm_reschedule", False)):
         return False
+    try:
+        unresolved = open_logged_in_browser.unresolved_booking()
+    except OSError:
+        unresolved = True
+    if unresolved:
+        logger.info("outcome=confirm_reschedule_skipped detail=booking_outcome_unresolved")
+        return False
     if confirm_reschedule_cooldown_active():
         logger.info("outcome=confirm_reschedule_skipped detail=cooldown_active")
         return False

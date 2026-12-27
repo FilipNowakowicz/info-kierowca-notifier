@@ -25,6 +25,7 @@ from info_kierowca_notifier import fileio
 from info_kierowca_notifier.auth import launch as auth_launch
 from info_kierowca_notifier.auth import sms_webhook
 from info_kierowca_notifier import ntfy_transport
+from info_kierowca_notifier import paths
 from info_kierowca_notifier.booking import launch as booking_launch
 from info_kierowca_notifier import tls_transport
 from info_kierowca_notifier.paths import (  # noqa: F401  (re-exported: other modules read these off notifier)
@@ -1292,6 +1293,20 @@ def wait_for_auth_refresh(logger, prior_captured_at, stop_event, wake_event):
     return False
 
 
+def report_unresolved_booking(logger, starting=False):
+    """Before every poll: a booking click whose outcome was never recorded.
+
+    When the container starts, no helper from before can be alive. Elsewhere
+    one outlives the app, so it gets time to finish.
+    """
+    try:
+        if booking_launch.open_logged_in_browser.report_unresolved_booking(
+                helpers_gone=starting and paths.SERVICE_MODE):
+            logger.info("outcome=booking_unresolved")
+    except Exception:
+        logger.exception("outcome=crash stage=unresolved_booking")
+
+
 def keep_booking_standby(logger, dash_status):
     """Start the pre-warmed booking browser (booking.reservation --standby)
     after a poll that reached the portal with a working session, if it is
@@ -1335,9 +1350,12 @@ def loop(logger, dash_status, interval=None, stop_event=None, wake_event=None):
     # Process-local by design: restarting the application starts a fresh full
     # interval, while Pause/Resume inside one process preserves this value.
     paused_poll_remaining_s = None
+    starting = True
 
     while not stop_event.is_set():
         check_result = None
+        report_unresolved_booking(logger, starting)
+        starting = False
         try:
             check_result = run_check(logger, dash_status)
         except Exception:
@@ -1557,6 +1575,7 @@ def main():
     if args.loop:
         loop(logger, dash_status, args.interval)
     else:
+        report_unresolved_booking(logger)
         run_check(logger, dash_status)
 
 
