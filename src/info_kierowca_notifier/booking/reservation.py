@@ -1416,9 +1416,9 @@ def write_private_json(path, payload):
 # helper died in between (a shutdown, a container restart, a crash).
 _GATE_IN_FLIGHT = ("PENDING", "CREATE_CLICKED")
 _GATE_STOPPED = ("UNKNOWN", "DATE_NOT_SAVED")
-# Longer than a live helper can need from the click to its outcome (about 2.5
+# Longer than a live helper can need from the click to its outcome (about 4.5
 # minutes with every timeout used up), and well inside the 15-minute gate.
-HELPER_FINISH_SECONDS = 300
+HELPER_FINISH_SECONDS = 420
 
 
 def unresolved_booking():

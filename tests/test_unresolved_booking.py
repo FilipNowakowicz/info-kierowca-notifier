@@ -135,7 +135,7 @@ class HelperDiedTests(UnresolvedCase):
 
     def test_a_push_that_failed_is_repeated(self):
         self.die(observe_post_create=mock.Mock(side_effect=Killed))
-        self.age_gate(6)
+        self.age_gate(8)
         self.assertTrue(self.poll(FAILED))
         self.assertTrue(self.poll())
         self.assertIsNone(self.poll())
