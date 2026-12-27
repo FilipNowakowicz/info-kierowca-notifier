@@ -57,7 +57,7 @@ class UnresolvedCase(base.CreateFlow):
             notifier.report_unresolved_booking(mock.Mock())
         return push.call_args and push.call_args.args[2]
 
-    def save_settings(self, **changes):
+    def save_settings(self, expected=200, **changes):
         """Save the Settings page as it loads now, with `changes` made on it."""
         shown = self.config()
         form = {
@@ -76,7 +76,25 @@ class UnresolvedCase(base.CreateFlow):
             mock.patch.object(app.AppHandler, "wake_event", threading.Event()),
         ):
             handler._handle_setup()
-        self.assertEqual(handler._send_json.call_args.args[0], 200, handler._send_json.call_args)
+        self.assertEqual(handler._send_json.call_args.args[0], expected, handler._send_json.call_args)
+
+    def write_gate(self, outcome, **details):
+        self.gate_file.write_text(json.dumps(
+            {"attempted_at": "2026-12-01T10:00:00+00:00", "outcome": outcome, **details}), encoding="utf-8")
+
+    def interrupt_first_read(self, action):
+        """Let another process run `action` right after the gate is first read."""
+        real, threads = reservation.unresolved_booking, []
+
+        def read():
+            gate = real()
+            if not threads:
+                threads.append(threading.Thread(target=action))
+                threads[0].start()
+                threads[0].join(0.3)  # it may have to wait for our lock
+            return gate
+
+        return mock.patch.object(reservation, "unresolved_booking", read), threads
 
     def assert_user_can_resume(self):
         self.save_settings(auto_confirm_reschedule=False)
@@ -154,11 +172,32 @@ class HelperDiedTests(UnresolvedCase):
             self.assertFalse(self.can_book())
 
     def test_a_file_from_an_older_version_does_not_block(self):
-        # 2.8.0 left CREATE_CLICKED after a plain refusal as well.
-        self.gate_file.write_text(json.dumps(
-            {"attempted_at": "2026-12-01T10:00:00+00:00", "outcome": "CREATE_CLICKED"}), encoding="utf-8")
-        self.assertIsNone(self.poll())
+        # 2.8.0 left CREATE_CLICKED after a plain refusal as well, and PENDING
+        # when it never found the button.
+        for outcome in ("CREATE_CLICKED", "PENDING", "CREATED"):
+            with self.subTest(outcome=outcome):
+                self.write_gate(outcome)
+                self.assertIsNone(self.poll())
+                self.assertTrue(self.can_book())
+        self.gate_file.write_text("2026-12-01T10:00:00", encoding="utf-8")
         self.assertTrue(self.can_book())
+
+    def test_an_unknown_outcome_from_an_older_version_blocks(self):
+        self.write_gate("UNKNOWN")
+        self.assertFalse(self.can_book())
+        self.assertIn("may exist", self.poll())
+        self.assert_user_can_resume()
+
+    def test_a_damaged_gate_file_blocks_until_the_user_has_checked(self):
+        for content in (b"", b'{"attempted_at": "2026-', b"\xff\xfe", b"{}", b"garbage",
+                        b'{"outcome": "CREATED"}'):
+            with self.subTest(content=content):
+                self.config_file.write_text(json.dumps(base.CONFIG), encoding="utf-8")
+                self.gate_file.write_bytes(content)
+                self.assertFalse(self.can_book())
+                self.assertIn("damaged", self.poll())
+                self.assertIsNone(self.poll())
+                self.assert_user_can_resume()
 
     def test_the_loop_reports_before_its_first_poll(self):
         stop, order = threading.Event(), []
@@ -195,15 +234,15 @@ class HelperDiedTests(UnresolvedCase):
 
 
 class DateNotSavedTests(UnresolvedCase):
-    def create_with_unwritable_config(self, **overrides):
+    def create_with_unwritable_config(self, api=None, **overrides):
         real = reservation.write_private_json
 
-        def write(path, payload):
+        def write(path, payload, **options):
             if path == self.config_file:
                 raise OSError("disk full")
-            return real(path, payload)
+            return real(path, payload, **options)
 
-        self.run_flow({"status": 200, "ok": True}, "step5_reached",
+        self.run_flow({"status": 200, "ok": True, **(api or {})}, "step5_reached",
                       write_private_json=write, **overrides)
 
     def test_the_push_says_booking_stopped_and_which_date_to_set(self):
@@ -222,6 +261,127 @@ class DateNotSavedTests(UnresolvedCase):
         self.create_with_unwritable_config(push_ntfy=mock.Mock(return_value=FAILED))
         self.assertIn("to 12/12/2026 first", self.poll())
         self.assertIsNone(self.poll())
+
+    def test_a_later_cancellation_settles_it(self):
+        remind = mock.Mock()
+        self.create_with_unwritable_config(
+            remind_before_deadline=remind,
+            confirm_reservation_state=mock.Mock(return_value=(reservation.RESERVATION_ACTIVE, "")),
+            push_ntfy=mock.Mock(return_value=FAILED), api={"reservation_id": "r"})
+        still_active = remind.call_args.kwargs["still_active"]
+        cancelled = {"cancellationReason": "Brak miejsc"}
+        with mock.patch.object(reservation, "fetch_reservation_status", return_value=cancelled), \
+             mock.patch.object(reservation, "reservation_state",
+                               return_value=reservation.RESERVATION_CANCELLED), \
+             mock.patch.object(reservation, "push_ntfy"):
+            self.assertFalse(still_active())
+        self.assertEqual(self.gate()["outcome"], "CANCELLED_BY_PORTAL")
+        self.assertIsNone(self.poll())
+
+
+class ConcurrentWriterTests(UnresolvedCase):
+    def test_a_poll_does_not_overwrite_an_outcome_recorded_meanwhile(self):
+        self.write_gate("CREATE_CLICKED", slot="s")
+        patch, threads = self.interrupt_first_read(lambda: reservation.record_confirm_cooldown("CREATED"))
+        with patch:
+            self.assertIsNone(self.poll())
+        threads[0].join()
+        self.assertEqual(self.gate()["outcome"], "CREATED")
+        self.assertTrue(self.config()["auto_confirm_reschedule"])
+
+    def test_noting_a_push_does_not_undo_the_users_check(self):
+        self.write_gate("UNKNOWN", slot="s")
+        patch, threads = self.interrupt_first_read(reservation.clear_unresolved_booking)
+        with patch:
+            reservation._mark_reported()
+            threads[0].join()
+        self.assertEqual(self.gate()["outcome"], "CHECKED_BY_USER")
+
+    def test_switching_off_does_not_overrule_the_users_check(self):
+        self.write_gate("CHECKED_BY_USER", slot="s")
+        self.assertFalse(reservation.turn_off_auto_confirm())
+        self.assertTrue(self.config()["auto_confirm_reschedule"])
+
+    def test_a_very_late_helper_does_not_reopen_a_checked_booking(self):
+        self.write_gate("CHECKED_BY_USER", slot="s")
+        self.assertTrue(reservation.record_confirm_cooldown("UNKNOWN", slot="s"))
+        self.assertEqual(self.gate()["outcome"], "CHECKED_BY_USER")
+
+    def test_threads_of_one_process_use_separate_temporary_files(self):
+        sources, both = [], threading.Barrier(2, timeout=10)
+
+        def replace(source, _destination):
+            sources.append(source)
+            both.wait()
+
+        with mock.patch.object(reservation.fileio, "replace", replace), \
+             mock.patch.object(Path, "chmod"):
+            threads = [threading.Thread(target=reservation.write_private_json, args=(self.gate_file, {}))
+                       for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(len(set(sources)), 2)
+
+    def test_a_settings_save_does_not_bring_back_the_date_before_a_booking(self):
+        build = app.build_config
+
+        def booked_meanwhile(payload):
+            config = build(payload)
+            with redirect_stdout(io.StringIO()):
+                self.assertTrue(reservation.update_current_slot_date("2026-12-12"))
+            return config
+
+        with mock.patch.object(app, "build_config", booked_meanwhile):
+            self.save_settings(expected=503)
+        self.assertEqual(self.config()["current_slot_date"], "2026-12-12")
+        self.save_settings()
+        self.assertEqual(self.config()["current_slot_date"], "2026-12-12")
+
+    def test_a_failed_settings_save_leaves_the_block(self):
+        self.write_gate("UNKNOWN", slot="s", reported=True)
+        self.save_settings(auto_confirm_reschedule=False)
+        with mock.patch.object(notifier, "save_json", side_effect=OSError("disk full")):
+            self.save_settings(expected=503, auto_confirm_reschedule=True)
+        self.assertEqual(self.gate()["outcome"], "UNKNOWN")
+        self.assertFalse(self.can_book())
+
+    def test_a_check_that_cannot_be_recorded_is_not_saved_either(self):
+        self.write_gate("UNKNOWN", slot="s", reported=True)
+        self.save_settings(auto_confirm_reschedule=False)
+        with mock.patch.object(reservation, "clear_unresolved_booking", side_effect=OSError("disk full")):
+            self.save_settings(expected=503, auto_confirm_reschedule=True)
+        self.assertFalse(self.config()["auto_confirm_reschedule"])
+        self.assert_user_can_resume()
+
+    def test_settings_gives_up_when_the_lock_stays_taken(self):
+        exclusive = reservation.fileio.exclusive
+        with exclusive(self.config_file), mock.patch.object(
+                app.fileio, "exclusive", lambda path: exclusive(path, timeout=0.05)):
+            self.save_settings(expected=503)
+
+
+class PowerCutTests(UnresolvedCase):
+    def test_the_gate_and_the_date_are_on_disk_before_what_relies_on_them(self):
+        events = []
+        real_replace = reservation.fileio.replace
+
+        def replace(source, destination):
+            real_replace(source, destination)
+            events.append(Path(destination).name)
+
+        def click(*_args, **_kwargs):
+            events.append("click")
+            return reservation.CONFIRM_CLICKED
+
+        with mock.patch.object(reservation.fileio, "replace", replace), \
+             mock.patch.object(reservation.os, "fsync", lambda _fd: events.append("fsync")):
+            self.run_flow({"status": 200, "ok": True}, "step5_reached", click_confirm_once=click)
+        after_rename = ["fsync"] if os.name == "posix" else []  # the directory
+        gate, date = (["fsync", name, *after_rename] for name in ("gate", "config.json"))
+        self.assertEqual(events, [*gate, "click", *gate, *date, *gate])
+        self.assertEqual(self.gate()["outcome"], "CREATED")
 
 
 class SettledOutcomeTests(UnresolvedCase):
@@ -275,6 +435,16 @@ class SwitchedOffMeanwhileTests(UnresolvedCase):
         self.assertEqual(result, reservation.SELECT_ON_SUMMARY)
         self.push.assert_not_called()
         self.assertIsNone(self.poll())
+
+    def test_a_current_date_that_became_earlier_stops_the_final_click(self):
+        def moved(stage):
+            if stage == "create_click":  # after the check that comes before the gate
+                self.config_file.write_text(
+                    json.dumps({**base.CONFIG, "current_slot_date": "2026-12-01"}), encoding="utf-8")
+
+        with mock.patch.object(reservation, "timing", moved):
+            _result, clicks = self.run_with_real_click()
+        self.assertEqual(clicks, [])
 
     def test_the_click_happens_while_it_is_on(self):
         _result, clicks = self.run_with_real_click()

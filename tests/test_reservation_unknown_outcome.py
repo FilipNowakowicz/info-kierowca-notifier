@@ -82,7 +82,7 @@ class UnknownOutcomeTests(CreateFlow):
         self.assertEqual(self.push.call_args.kwargs["click"], reservation.PAYMENT_URL)
 
     def test_a_server_error_or_timeout_stops_booking(self):
-        for status in (408, 500, 502, 503, 504):
+        for status in (401, 408, 500, 502, 503, 504):
             with self.subTest(status=status):
                 self.config_file.write_text(json.dumps(CONFIG), encoding="utf-8")
                 result = self.run_flow({"status": status, "ok": False, "message": ""})
@@ -123,7 +123,7 @@ class UnknownOutcomeTests(CreateFlow):
 
 class KnownOutcomeTests(CreateFlow):
     def test_a_clear_refusal_keeps_booking_on(self):
-        for status in (400, 401, 409, 422, 429):
+        for status in (400, 403, 409, 422, 429):
             with self.subTest(status=status):
                 self.run_flow({"status": status, "ok": False, "message": "Termin zajęty"})
                 self.assertEqual(self.config(), CONFIG)

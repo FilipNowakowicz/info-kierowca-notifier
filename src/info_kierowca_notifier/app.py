@@ -538,6 +538,27 @@ RESET_CREDENTIAL_WARNING = (
 )
 
 
+def save_settings(previous, config):
+    """Save the Settings form, built on `previous`, unless config.json has
+    changed since: a booking may have moved the date or stopped auto-confirm.
+    Raises OSError if nothing was saved.
+
+    Turning auto-confirm on also means the user has checked an unclear
+    booking. Both happen under the lock turn_off_auto_confirm() takes, so a
+    poll can't switch it off again in between.
+    """
+    with fileio.exclusive(notifier.CONFIG_FILE):
+        if (notifier.load_object(notifier.CONFIG_FILE) or {}) != previous:
+            raise OSError("config.json changed while the form was being saved")
+        notifier.save_json(notifier.CONFIG_FILE, config)
+        if config["auto_confirm_reschedule"] and not previous.get("auto_confirm_reschedule"):
+            try:
+                open_logged_in_browser.clear_unresolved_booking()
+            except OSError:
+                notifier.save_json(notifier.CONFIG_FILE, previous)
+                raise
+
+
 def persist_settings_credentials(previous, config, password, *, store=None,
                                  save_config=None, logger=None):
     """Safely order PZ credential migration and config persistence."""
@@ -1090,27 +1111,25 @@ class AppHandler(guard.LocalRequestGuardMixin, http.server.BaseHTTPRequestHandle
         except ValueError as e:
             self._send_json(400, {"ok": False, "error": str(e)})
             return
-        if config["auto_confirm_reschedule"] and not previous.get("auto_confirm_reschedule"):
-            # Turned back on: the user has checked the portal. Before the
-            # config is saved, or a poll in between would switch it off again.
-            try:
-                open_logged_in_browser.clear_unresolved_booking()
-            except OSError:
-                self._send_json(503, {"ok": False, "error": "Could not save settings. Try again."})
-                return
         password = payload.get("pz_password")
         try:
             if container_pz_mode():
                 # The password is a Docker secret; nothing to store here.
-                notifier.save_json(notifier.CONFIG_FILE, config)
+                save_settings(previous, config)
                 warning = None
             else:
-                warning = persist_settings_credentials(previous, config, password)
+                warning = persist_settings_credentials(
+                    previous, config, password,
+                    save_config=lambda value: save_settings(previous, value))
         except credential_store.CredentialStorageUnavailable:
             self._send_json(503, {"ok": False, "error": "Secure credential storage is unavailable."})
             return
         except credential_store.CredentialNotFound as exc:
             self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+        except OSError as exc:
+            AppHandler.logger.warning("outcome=settings_not_saved detail=%a", str(exc))
+            self._send_json(503, {"ok": False, "error": "Could not save settings. Try again."})
             return
         needs_login = not notifier.SESSION_FILE.exists()
         response = {"ok": True, "needs_login": needs_login}

@@ -111,6 +111,18 @@ def write_private_text(path, text):
         raise
 
 
+def sync_directory(path):
+    """Make renames in `path` survive a power cut, where the system can do that."""
+    if os.name != "posix":
+        return
+    with contextlib.suppress(OSError):  # not every file system syncs a directory
+        descriptor = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+
 def guard_path(path):
     """The companion file exclusive() locks for `path`. Never replaced or
     deleted, so its lock is not lost when `path` itself is."""

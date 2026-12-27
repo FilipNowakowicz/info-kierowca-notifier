@@ -294,10 +294,10 @@ right after the click. The app then switches auto-confirm off and sends an urgen
 2. If the reservation exists, set your current exam date in Settings to the new one. The app doesn't
    know about it and would keep comparing slots with the old date.
 3. Turn auto-confirm back on in Settings. Until you do, the app books nothing on its own, even after
-   a restart. Editing `config.json` by hand does not lift this.
+   a restart or an update. Editing `config.json` by hand does not lift this.
 
 The app also stops this way if it made the reservation but could not save the new date. A clear
-refusal (HTTP 4xx) or a cancellation by the portal leaves auto-confirm on. Turning auto-confirm off
+refusal (HTTP 4xx, except 401 and 408) or a cancellation by the portal leaves auto-confirm on. Turning auto-confirm off
 while a booking is running stops it, as long as the final button has not been clicked yet.
 
 For these reasons auto-confirm remains experimental and off by default. Test the

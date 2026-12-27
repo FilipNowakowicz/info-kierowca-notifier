@@ -492,7 +492,7 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   comes from the create response (`deadline_from_payload()`: a near-future timestamp under a
   pay/expiry-like key), else from step-5 text (`payment_text_js()`), else `PAYMENT_WINDOW_MINUTES`
   (30, as reported by the contributor — **not confirmed live**) from the click.
-  Only a 4xx other than 408 counts as a refusal (`create_was_refused()`). Any other answer without a
+  Only a 4xx other than 401 and 408 counts as a refusal (`create_was_refused()`). Any other answer without a
   2xx or step 5 (5xx, timeout, lost connection, nothing observed, a message seen only on the page)
   is unknown: the reservation may exist, so `turn_off_auto_confirm()` sets `auto_confirm_reschedule`
   to false until the user turns it back on, and a Settings page loaded before that can't undo it
@@ -504,6 +504,9 @@ automation. Regenerate the static snapshots with `tools/fetch_word_centers.py` /
   `CREATED`, ...). `report_unresolved_booking()` runs before each poll, turns a leftover older than
   `HELPER_FINISH_SECONDS` into `UNKNOWN`, and repeats the push until one is delivered. Only turning
   auto-confirm on in Settings clears it (`clear_unresolved_booking()`).
+  A gate file that exists but makes no sense counts as unresolved. Gate changes go through
+  `_move_gate()`/`record_confirm_cooldown()`, which lock the file and look again; config.json
+  read-modify-writes take `fileio.exclusive(CONFIG_FILE)`. Lock order: config, then gate.
   `RESERVATION_DIAG create_response_keys=` logs the response's key names, never values, so the
   first live run shows where the portal really puts the deadline. Steps 2, 3 and 4 share that
   button label,
